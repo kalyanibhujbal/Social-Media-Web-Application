@@ -432,11 +432,15 @@ async def get_analytics(request: Request, admin: dict = Depends(require_admin)):
         or log.get("event_type") == "ADMIN_OVERRIDE_POST"
     )
 
+    from app.core.config import settings as app_settings
     eval_results = get_latest_evaluation()
     model_information = {
         "model_name": inference_service.model_name,
         "model_version": inference_service.model_version,
+        "model_revision": getattr(inference_service, "model_revision", None),
         "inference_backend": "transformer" if inference_service.is_loaded else "heuristic fallback",
+        "auto_moderation_enabled": app_settings.ENABLE_AUTO_MODERATION,
+        "scores_calibrated": False,
     }
 
     return AnalyticsResponse(

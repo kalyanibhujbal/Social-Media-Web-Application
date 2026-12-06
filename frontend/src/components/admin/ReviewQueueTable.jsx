@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../../services/api';
+import { formatConfidenceDisplay, isConfidenceAvailable } from '../../utils/moderationDisplay';
 import { ContentReviewPanel } from './ContentReviewPanel';
 
 const CONFIRMATION_ACTIONS = new Set(['APPROVED', 'BLOCKED', 'REJECT', 'FLAG', 'FLAGGED_FOR_REVIEW']);
@@ -110,7 +111,7 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
                       style={{ fontWeight: 'bold' }}
                     >
                       {item.ai_prediction?.label || 'Unknown'}
-                      {item.ai_prediction?.confidence != null && ` (${Math.round(item.ai_prediction.confidence * 100)}%)`}
+                      {item.ai_prediction && ` (${isConfidenceAvailable(item.ai_prediction) ? formatConfidenceDisplay(item.ai_prediction) : 'Confidence unavailable'})`}
                     </span>
                   </td>
                   <td>{item.moderation_recommendation || '—'}</td>

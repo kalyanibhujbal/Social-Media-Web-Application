@@ -1,5 +1,6 @@
 import React from 'react';
 import { ModerationBadge } from '../moderation/ModerationBadge';
+import { formatConfidenceDisplay } from '../../utils/moderationDisplay';
 
 export const UserCommentList = ({ comments }) => {
   if (!comments.length) {
@@ -29,9 +30,7 @@ export const UserCommentList = ({ comments }) => {
               <td style={{ maxWidth: '280px' }}>{comment.content}</td>
               <td>{comment.ai_prediction?.label || '—'}</td>
               <td>
-                {comment.ai_prediction?.confidence != null
-                  ? `${Math.round(comment.ai_prediction.confidence * 100)}%`
-                  : '—'}
+                {formatConfidenceDisplay(comment.ai_prediction, { languageSupported: comment.language_supported })}
               </td>
               <td>
                 <ModerationBadge prediction={comment.ai_prediction} status={comment.moderation_status} />

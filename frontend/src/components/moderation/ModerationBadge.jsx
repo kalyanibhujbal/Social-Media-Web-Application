@@ -1,5 +1,6 @@
 import React from 'react';
 import { CheckCircle2, AlertTriangle, ShieldAlert, Clock, CircleHelp } from 'lucide-react';
+import { isConfidenceAvailable } from '../../utils/moderationDisplay';
 
 const statusPresentation = {
   APPROVED: { label: 'Published', Icon: CheckCircle2, tone: 'status-approved', description: 'This content is visible in the approved feed.' },
@@ -18,6 +19,7 @@ export const ModerationBadge = ({ prediction, status }) => {
   const label = prediction?.label || prediction?.predicted_class;
   const confidence = typeof prediction?.confidence === 'number' ? prediction.confidence : null;
   const confidenceLevel = prediction?.confidence_level;
+  const confidenceAvailable = isConfidenceAvailable(prediction);
   const statusInfo = statusPresentation[status];
   if (!label && !statusInfo) return null;
   const StatusIcon = statusInfo?.Icon || CircleHelp;
@@ -27,14 +29,20 @@ export const ModerationBadge = ({ prediction, status }) => {
       {label && <span className={`badge ${classificationTone(label)}`} title="Automated classification returned by the moderation service">
         {label === 'Normal' ? <CheckCircle2 size={14} aria-hidden="true" /> : label === 'Hate Speech' ? <ShieldAlert size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
         <span>{label}</span>
-        {confidence !== null && <span className="badge-confidence">{Math.round(confidence * 100)}%</span>}
+        {confidence !== null && confidenceAvailable && <span className="badge-confidence">{Math.round(confidence * 100)}%</span>}
       </span>}
       {statusInfo && <span className={`status-pill ${statusInfo.tone}`} title={statusInfo.description}>
         <StatusIcon size={14} aria-hidden="true" /> {statusInfo.label}
       </span>}
-      {confidenceLevel === 'LOW' && <span className="status-pill status-review" title="Low AI confidence may require careful human review">
-        <AlertTriangle size={14} aria-hidden="true" /> Low confidence
-      </span>}
+      {!confidenceAvailable ? (
+        <span className="status-pill status-review" title={prediction?.uncertainty_reason || 'Automated confidence is unavailable; human review is required.'}>
+          <AlertTriangle size={14} aria-hidden="true" /> Confidence unavailable
+        </span>
+      ) : confidenceLevel === 'LOW' && (
+        <span className="status-pill status-review" title="Low AI confidence may require careful human review">
+          <AlertTriangle size={14} aria-hidden="true" /> Low confidence
+        </span>
+      )}
     </div>
   );
 };

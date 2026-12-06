@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
+import { formatConfidenceDisplay } from '../../utils/moderationDisplay';
 
 const CONFIRMATION_ACTIONS = new Set(['APPROVED', 'BLOCKED', 'REJECT', 'FLAG', 'FLAGGED_FOR_REVIEW']);
 
@@ -116,9 +117,7 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
 
               <dt style={{ color: '#94a3b8' }}>Confidence</dt>
               <dd>
-                {post.ai_prediction?.confidence != null
-                  ? `${Math.round(post.ai_prediction.confidence * 100)}% (${post.ai_prediction.confidence_level || '—'})`
-                  : '—'}
+                {formatConfidenceDisplay(post.ai_prediction, { includeLevel: true })}
               </dd>
 
               <dt style={{ color: '#94a3b8' }}>Model explanation</dt>

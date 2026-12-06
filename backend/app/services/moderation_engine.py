@@ -21,8 +21,13 @@ class ContentModerationEngine:
         Processes AI prediction and determines transparent moderation workflow results.
         """
         label = prediction.get("predicted_class", prediction.get("label", "Normal"))
-        confidence = prediction.get("confidence", 0.95)
+        confidence = prediction.get("confidence", 0.0)
         is_low_conf = prediction.get("is_low_confidence", False)
+        is_fallback = bool(
+            prediction.get("is_fallback")
+            or prediction.get("model_name") == "heuristic-fallback"
+            or label == "Uncertain"
+        )
 
         # Default fallback values
         recommendation = "Publish"
@@ -40,18 +45,55 @@ class ContentModerationEngine:
                 "user_explanation": user_explanation
             }
 
-        # 2. Low Confidence Check
-        if is_low_conf or confidence < settings.CONFIDENCE_THRESHOLD_LOW:
+        # 2. Fallback Uncertainty Check: never auto-publish when model is unavailable
+        if is_fallback:
             recommendation = "Manual Review"
             final_status = "FLAGGED_FOR_REVIEW"
-            user_explanation = "Your submission is pending review by our moderation team to ensure community safety guidelines are met."
+            if label in {"Hate Speech", "Offensive"}:
+                user_explanation = (
+                    "Your submission matched heuristic safety indicators while the automated model is unavailable "
+                    "and is pending human review."
+                )
+            else:
+                user_explanation = (
+                    "Automated moderation is in uncertain fallback mode, so your submission is pending human review "
+                    "before publishing."
+                )
+            return {
+                "recommendation": recommendation,
+                "final_status": final_status,
+                "user_explanation": user_explanation,
+            }
+
+        # 3. Low Confidence / Uncertain Check
+        if label == "Uncertain" or is_low_conf or confidence < settings.CONFIDENCE_THRESHOLD_LOW:
+            recommendation = "Manual Review"
+            final_status = "FLAGGED_FOR_REVIEW"
+            user_explanation = (
+                prediction.get("uncertainty_reason")
+                or "Your submission is pending review by our moderation team to ensure community safety guidelines are met."
+            )
             return {
                 "recommendation": recommendation,
                 "final_status": final_status,
                 "user_explanation": user_explanation
             }
 
-        # 3. High Confidence Classification Thresholds
+        # 4. Provisional Pre-Evaluation Gate: disable auto-publishing and auto-blocking
+        if not settings.ENABLE_AUTO_MODERATION:
+            recommendation = "Manual Review"
+            final_status = "FLAGGED_FOR_REVIEW"
+            user_explanation = (
+                "Automated moderation decisions are provisional until evaluation is complete; "
+                "your submission is pending human review."
+            )
+            return {
+                "recommendation": recommendation,
+                "final_status": final_status,
+                "user_explanation": user_explanation,
+            }
+
+        # 5. High Confidence Classification Thresholds (active only when ENABLE_AUTO_MODERATION=true)
         if label == "Hate Speech":
             if confidence >= settings.CONFIDENCE_THRESHOLD_HIGH:
                 recommendation = "Block"

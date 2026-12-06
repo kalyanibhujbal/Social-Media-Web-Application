@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatHistoryConfidence } from '../../utils/moderationDisplay';
 
 export const AdminModerationHistory = ({ history }) => {
   if (!history.length) {
@@ -29,7 +30,7 @@ export const AdminModerationHistory = ({ history }) => {
               <td>{row.content_type || 'post'}</td>
               <td style={{ fontSize: '0.75rem', fontFamily: 'monospace' }}>{row.content_id?.slice(0, 8)}…</td>
               <td>{row.ai_label}</td>
-              <td>{row.confidence != null ? `${Math.round(row.confidence * 100)}%` : '—'}</td>
+              <td>{formatHistoryConfidence(row)}</td>
               <td>{row.action_taken}</td>
               <td style={{ fontSize: '0.85rem' }}>
                 {row.human_review?.review_action || '—'}

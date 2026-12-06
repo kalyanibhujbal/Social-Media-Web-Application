@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatHistoryConfidence } from '../../utils/moderationDisplay';
 
 export const PendingReviewList = ({ items }) => {
   if (!items.length) {
@@ -18,7 +19,7 @@ export const PendingReviewList = ({ items }) => {
               {item.type === 'post' ? 'Post' : 'Comment'}
             </span>
             <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
-              {item.prediction_label} · {item.confidence != null ? `${Math.round(item.confidence * 100)}%` : '—'}
+              {item.prediction_label} · {formatHistoryConfidence({ ai_label: item.prediction_label, confidence: item.confidence })}
             </span>
           </div>
           <p style={{ marginTop: '0.5rem', color: '#e2e8f0' }}>{item.content_preview}</p>

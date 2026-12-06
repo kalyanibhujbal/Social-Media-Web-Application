@@ -46,35 +46,48 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
 
     sanitized_text = InputSanitizer.sanitize_text(text)
     preproc = TextPreprocessor.process(sanitized_text)
-    lang = LanguageDetector.detect_language(preproc["model_text"])
+    lang = LanguageDetector.verify_chunks_language(
+        sanitized_text,
+        LanguageDetector.detect_language(sanitized_text),
+    )
     model_text = preproc["model_text"]
-    text_chunks = [model_text]
-    if classify_all_text and len(model_text) > 512:
-        text_chunks = []
-        remaining_text = model_text
-        while len(remaining_text) > 512:
-            split_at = remaining_text.rfind(" ", 0, 513)
-            if split_at <= 0:
-                split_at = 512
-            text_chunks.append(remaining_text[:split_at].strip())
-            remaining_text = remaining_text[split_at:].strip()
-        if remaining_text:
-            text_chunks.append(remaining_text)
+    if not lang.get("is_supported", True):
+        prediction = inference_service.unsupported_language_result(lang)
+        xai_res = xai_engine.explain(
+            text="",
+            label=prediction["predicted_class"],
+            probabilities=prediction["probabilities"],
+            is_fallback=False,
+        )
+    else:
+        text_chunks = [model_text]
+        if classify_all_text and len(model_text) > 512:
+            text_chunks = []
+            remaining_text = model_text
+            while len(remaining_text) > 512:
+                split_at = remaining_text.rfind(" ", 0, 513)
+                if split_at <= 0:
+                    split_at = 512
+                text_chunks.append(remaining_text[:split_at].strip())
+                remaining_text = remaining_text[split_at:].strip()
+            if remaining_text:
+                text_chunks.append(remaining_text)
 
-    predictions = [(chunk, inference_service.predict(chunk)) for chunk in text_chunks]
-    severity = {"Normal": 0, "Offensive": 1, "Hate Speech": 2}
-    explanation_text, prediction = max(
-        predictions,
-        key=lambda item: (
-            severity.get(item[1].get("predicted_class", item[1].get("label")), 0),
-            item[1].get("confidence", 0),
-        ),
-    )
-    xai_res = xai_engine.explain(
-        text=explanation_text,
-        label=prediction["predicted_class"],
-        probabilities=prediction["probabilities"],
-    )
+        predictions = [(chunk, inference_service.predict(chunk)) for chunk in text_chunks]
+        severity = {"Normal": 0, "Uncertain": 1, "Offensive": 2, "Hate Speech": 3}
+        explanation_text, prediction = max(
+            predictions,
+            key=lambda item: (
+                severity.get(item[1].get("predicted_class", item[1].get("label")), 0),
+                item[1].get("confidence", 0),
+            ),
+        )
+        xai_res = xai_engine.explain(
+            text=explanation_text,
+            label=prediction["predicted_class"],
+            probabilities=prediction["probabilities"],
+            is_fallback=prediction.get("is_fallback", False),
+        )
     mod_res = moderation_engine.process_moderation(prediction, lang_info=lang)
     return {
         "content": sanitized_text,
@@ -91,6 +104,13 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
             "confidence_level": prediction["confidence_level"],
             "probabilities": prediction["probabilities"],
             "is_low_confidence": prediction["is_low_confidence"],
+            "confidence_available": prediction.get("confidence_available", True),
+            "is_fallback": prediction.get("is_fallback", False),
+            "prediction_source": prediction.get("prediction_source"),
+            "uncertainty_reason": prediction.get("uncertainty_reason"),
+            "scores_calibrated": prediction.get("scores_calibrated", False),
+            "score_disclaimer": prediction.get("score_disclaimer"),
+            "raw_toxicity_scores": prediction.get("raw_toxicity_scores"),
             "model_name": prediction["model_name"],
             "model_version": prediction["model_version"],
             "inference_timestamp": prediction["inference_timestamp"],

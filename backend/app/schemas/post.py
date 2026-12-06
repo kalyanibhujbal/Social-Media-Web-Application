@@ -29,13 +29,20 @@ class XAIExplanation(BaseModel):
     top_words: List[WordAttribution] = []
 
 class AIPrediction(BaseModel):
-    label: str  # "Hate Speech", "Offensive", "Normal"
+    label: str  # "Hate Speech", "Offensive", "Normal", "Uncertain"
     predicted_class: str
     confidence: float
     confidence_level: str = "HIGH"  # "HIGH", "MEDIUM", "LOW"
-    probabilities: Dict[str, float]
+    probabilities: Dict[str, float] = Field(default_factory=dict)
     is_low_confidence: bool
-    model_name: Optional[str] = "xlm-roberta-base"
+    confidence_available: bool = True
+    is_fallback: bool = False
+    prediction_source: Optional[str] = None
+    uncertainty_reason: Optional[str] = None
+    scores_calibrated: bool = False
+    score_disclaimer: Optional[str] = None
+    raw_toxicity_scores: Optional[Dict[str, float]] = None
+    model_name: Optional[str] = "unitary/unbiased-toxic-roberta"
     model_version: Optional[str] = "1.0.0"
     inference_timestamp: Optional[str] = None
     explanation: Optional[XAIExplanation] = None

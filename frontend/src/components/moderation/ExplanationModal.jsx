@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Sparkles, X, Info } from 'lucide-react';
+import { formatConfidenceDisplay, isConfidenceAvailable } from '../../utils/moderationDisplay';
 
 const formatPercent = (value) => `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
 
@@ -51,11 +52,17 @@ export const ExplanationModal = ({ post, onClose }) => {
 
         <div className="explanation-summary">
           {(prediction?.label || prediction?.predicted_class) && <div><span className="field-label">Prediction</span><strong>{prediction.label || prediction.predicted_class}</strong></div>}
-          {typeof prediction?.confidence === 'number' && <div><span className="field-label">Confidence</span><strong>{`${formatPercent(prediction.confidence)}${prediction.confidence_level ? ` · ${prediction.confidence_level.toLowerCase()}` : ''}`}</strong></div>}
+          {prediction && <div><span className="field-label">Confidence</span><strong>{formatConfidenceDisplay(prediction, { languageSupported: post.language_supported, includeLevel: true })}</strong></div>}
           {post.moderation_status && <div><span className="field-label">Content status</span><strong>{post.moderation_status.replaceAll('_', ' ')}</strong></div>}
         </div>
 
-        {prediction?.confidence_level === 'LOW' && <div className="notice-card notice-card-warning"><Info size={17} aria-hidden="true" /> AI confidence is low. Treat this prediction cautiously; a human review may be appropriate.</div>}
+        {!isConfidenceAvailable(prediction, post.language_supported) ? (
+          <div className="notice-card notice-card-warning">
+            <Info size={17} aria-hidden="true" /> {prediction?.uncertainty_reason || post.language_notice || 'Automated confidence is unavailable for this submission. Human review is required.'}
+          </div>
+        ) : prediction?.confidence_level === 'LOW' && (
+          <div className="notice-card notice-card-warning"><Info size={17} aria-hidden="true" /> AI confidence is low. Treat this prediction cautiously; a human review may be appropriate.</div>
+        )}
 
         {post.content?.trim() && <section className="explanation-block">
           <h3>Content reviewed</h3>

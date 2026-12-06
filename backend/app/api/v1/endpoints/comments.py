@@ -67,17 +67,30 @@ async def create_comment(
         if not parent_comment:
             raise HTTPException(status_code=404, detail="Approved parent comment not found.")
 
-    # Preprocess & Lang Detect
+    # Preprocess & Lang Detect (detect on pre-placeholder text before URL/mention/emoji injection)
     preproc = TextPreprocessor.process(sanitized_content)
-    lang = LanguageDetector.detect_language(preproc["model_text"])
+    lang = LanguageDetector.verify_chunks_language(
+        sanitized_content,
+        LanguageDetector.detect_language(sanitized_content),
+    )
 
     # Predict & Explain
-    prediction = inference_service.predict(preproc["model_text"])
-    xai_res = xai_engine.explain(
-        text=preproc["model_text"],
-        label=prediction["label"],
-        probabilities=prediction["probabilities"]
-    )
+    if not lang.get("is_supported", True):
+        prediction = inference_service.unsupported_language_result(lang)
+        xai_res = xai_engine.explain(
+            text="",
+            label=prediction["label"],
+            probabilities=prediction["probabilities"],
+            is_fallback=False,
+        )
+    else:
+        prediction = inference_service.predict(preproc["model_text"])
+        xai_res = xai_engine.explain(
+            text=preproc["model_text"],
+            label=prediction["label"],
+            probabilities=prediction["probabilities"],
+            is_fallback=prediction.get("is_fallback", False),
+        )
     mod_result = moderation_engine.process_moderation(prediction, lang_info=lang)
     mod_status = mod_result["final_status"]
 
@@ -104,6 +117,13 @@ async def create_comment(
             "confidence_level": prediction["confidence_level"],
             "probabilities": prediction["probabilities"],
             "is_low_confidence": prediction["is_low_confidence"],
+            "confidence_available": prediction.get("confidence_available", True),
+            "is_fallback": prediction.get("is_fallback", False),
+            "prediction_source": prediction.get("prediction_source"),
+            "uncertainty_reason": prediction.get("uncertainty_reason"),
+            "scores_calibrated": prediction.get("scores_calibrated", False),
+            "score_disclaimer": prediction.get("score_disclaimer"),
+            "raw_toxicity_scores": prediction.get("raw_toxicity_scores"),
             "model_name": prediction["model_name"],
             "model_version": prediction["model_version"],
             "inference_timestamp": prediction["inference_timestamp"],

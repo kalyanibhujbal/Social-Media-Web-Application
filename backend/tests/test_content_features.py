@@ -361,6 +361,7 @@ class TestRichContentFeatures(unittest.TestCase):
             return hate_prediction if "hate" in text else _prediction()
 
         with (
+            patch.object(settings, "ENABLE_AUTO_MODERATION", True),
             patch("app.api.v1.endpoints.posts.inference_service.predict", side_effect=predict_chunk) as predict,
             patch("app.api.v1.endpoints.posts.xai_engine.explain", return_value={"method": "test", "top_words": []}),
             patch("app.api.v1.endpoints.posts.audit_logger.log_event", new_callable=AsyncMock),

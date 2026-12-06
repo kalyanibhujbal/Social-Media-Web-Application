@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatHistoryConfidence } from '../../utils/moderationDisplay';
 
 export const ModerationHistoryTable = ({ history }) => {
   if (!history.length) {
@@ -28,7 +29,7 @@ export const ModerationHistoryTable = ({ history }) => {
               </td>
               <td>{entry.content_type}</td>
               <td>{entry.ai_label}</td>
-              <td>{entry.confidence != null ? `${Math.round(entry.confidence * 100)}%` : '—'}</td>
+              <td>{formatHistoryConfidence(entry)}</td>
               <td>{entry.recommendation || '—'}</td>
               <td>
                 <span className="badge badge-flagged" aria-label={`Status ${entry.action_taken}`}>

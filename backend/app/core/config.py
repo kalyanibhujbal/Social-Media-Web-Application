@@ -29,13 +29,20 @@ class Settings(BaseSettings):
     # Browser origins allowed to use the HttpOnly session cookie.
     FRONTEND_ORIGINS: List[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
-    # Model & Confidence Thresholds
-    DEFAULT_MODEL_NAME: str = "distilbert-base-uncased-finetuned-sst-2-english"
+    # Model & Confidence Thresholds (provisional until dataset evaluation is complete)
+    DEFAULT_MODEL_NAME: str = "unitary/unbiased-toxic-roberta"
+    MODEL_REVISION: Optional[str] = "36295dd80b422dc49f40052021430dae76241adc"
     # Set only languages for which the configured classifier was trained and
     # evaluated. Detection alone does not imply moderation support.
     MODERATION_SUPPORTED_LANGUAGES: str = "en"
+    IDENTITY_ATTACK_THRESHOLD_HATE: float = Field(default=0.50, ge=0.0, le=1.0)
+    IDENTITY_ATTACK_THRESHOLD_UNCERTAIN: float = Field(default=0.25, ge=0.0, le=1.0)
+    OFFENSIVE_TOXICITY_THRESHOLD: float = Field(default=0.50, ge=0.0, le=1.0)
+    UNCERTAIN_TOXICITY_THRESHOLD: float = Field(default=0.25, ge=0.0, le=1.0)
     CONFIDENCE_THRESHOLD_HIGH: float = 0.80
     CONFIDENCE_THRESHOLD_LOW: float = 0.50
+    # Keep automatic publishing and blocking disabled until dataset evaluation is complete.
+    ENABLE_AUTO_MODERATION: bool = False
 
     # Responsible AI
     EXPLAINABILITY_ENABLED: bool = True
@@ -44,6 +51,7 @@ class Settings(BaseSettings):
     # can provision weights ahead of deployment without sending runtime traffic
     # to a model hub.
     MODEL_LOCAL_FILES_ONLY: bool = True
+    MODEL_TRUST_REMOTE_CODE: bool = False
 
     # Retention policies are enforced by the application cleanup task.
     AUDIT_RETENTION_DAYS: int = Field(default=365, ge=1, le=3650)
