@@ -55,6 +55,16 @@ class HumanModerationDecision(BaseModel):
     rejection_reason: Optional[str] = None
     reviewed_at: Optional[str] = None
 
+class AutomatedModerationDecision(BaseModel):
+    """Owner/admin-safe representation of an automatic moderation decision."""
+    decision_id: Optional[str] = None
+    decision: Optional[str] = None  # "APPROVED", "BLOCKED"
+    decision_source: str = "AUTOMATIC"
+    predicted_class: Optional[str] = None
+    confidence: Optional[float] = None
+    reason: Optional[str] = None
+    decided_at: Optional[str] = None
+
 class AppealSummary(BaseModel):
     """Owner/admin-safe appeal lifecycle summary."""
     id: str
@@ -84,8 +94,10 @@ class PostResponse(BaseModel):
     language_notice: Optional[str] = None
     moderation_recommendation: Optional[str] = "Publish"  # "Publish", "Manual Review", "Block"
     moderation_status: str  # "APPROVED", "FLAGGED_FOR_REVIEW", "BLOCKED"
+    decision_source: Optional[str] = None  # "AUTOMATIC", "HUMAN_REQUIRED", "HUMAN", "HUMAN_APPEAL"
     moderation_explanation: Optional[str] = None
     rejection_reason: Optional[str] = None
+    automated_decision: Optional[AutomatedModerationDecision] = None
     human_decision: Optional[HumanModerationDecision] = None
     admin_reviewed: Optional[bool] = None
     appeal_requested_at: Optional[str] = None

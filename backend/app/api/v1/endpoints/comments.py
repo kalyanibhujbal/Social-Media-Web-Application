@@ -13,7 +13,7 @@ from app.services.preprocessing import TextPreprocessor
 from app.services.lang_detect import LanguageDetector
 from app.services.model_inference import inference_service
 from app.services.xai_engine import xai_engine
-from app.services.moderation_engine import moderation_engine
+from app.services.moderation_engine import PUBLIC_MODERATION_REDACTED_FIELDS, moderation_engine
 from app.services.audit_logger import audit_logger
 from app.core.database import db_manager
 from app.middleware.rate_limit import rate_limit_check
@@ -95,6 +95,11 @@ async def create_comment(
         )
     mod_result = moderation_engine.process_moderation(prediction, lang_info=lang)
     mod_status = mod_result["final_status"]
+    decision_source = mod_result.get("decision_source") or (
+        "HUMAN_REQUIRED" if mod_status == "FLAGGED_FOR_REVIEW" else "AUTOMATIC"
+    )
+    rejection_reason = mod_result.get("rejection_reason")
+    automated_decision = mod_result.get("automated_decision")
 
     comment_id = str(uuid.uuid4())
     comment_doc = {
@@ -111,7 +116,11 @@ async def create_comment(
         "language_notice": lang.get("notice"),
         "moderation_recommendation": mod_result["recommendation"],
         "moderation_status": mod_status,
+        "decision_source": decision_source,
         "moderation_explanation": mod_result["user_explanation"],
+        "rejection_reason": rejection_reason,
+        "automated_decision": automated_decision,
+        "admin_reviewed": False,
         "ai_prediction": {
             "label": prediction["predicted_class"],
             "predicted_class": prediction["predicted_class"],
@@ -146,6 +155,8 @@ async def create_comment(
             "confidence": prediction["confidence"],
             "recommendation": mod_result["recommendation"],
             "action_taken": mod_status,
+            "decision_source": decision_source,
+            "automated_decision": automated_decision,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
     else:
@@ -159,6 +170,8 @@ async def create_comment(
             "confidence": prediction["confidence"],
             "recommendation": mod_result["recommendation"],
             "action_taken": mod_status,
+            "decision_source": decision_source,
+            "automated_decision": automated_decision,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 
@@ -167,7 +180,7 @@ async def create_comment(
         actor_role=current_user["role"],
         event_type="COMMENT_CREATED",
         resource_id=comment_id,
-        details=f"Comment created. Moderation outcome: {mod_status}."
+        details=f"Comment created. Moderation outcome: {mod_status} ({decision_source})."
     )
 
     if mod_status == "APPROVED":
@@ -226,13 +239,7 @@ async def list_comments_for_post(
             liked = bool(current_user and any(like.get("user_id") == current_user["id"] for like in likes))
         payload = {**comment, "like_count": like_count, "liked_by_me": liked}
         if not viewer_id or comment.get("author_id") != viewer_id:
-            payload["rejection_reason"] = None
-            payload["human_decision"] = None
-            payload["admin_reviewed"] = None
-            payload["appeal_requested_at"] = None
-            payload["appeal_status"] = None
-            payload["appeal"] = None
-            payload["moderation_explanation"] = None
+            payload.update(PUBLIC_MODERATION_REDACTED_FIELDS)
         result.append(CommentResponse(**payload))
     return result
 

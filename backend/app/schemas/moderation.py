@@ -21,6 +21,8 @@ class AnalyzeResponse(BaseModel):
     language_notice: Optional[str] = None
     prediction: AIPrediction
     action_recommendation: str  # "APPROVED", "FLAGGED_FOR_REVIEW", "BLOCKED"
+    decision_source: Optional[str] = None  # "AUTOMATIC", "HUMAN_REQUIRED"
+    user_explanation: Optional[str] = None
 
 class AdminReviewAction(BaseModel):
     action: str  # APPROVED, BLOCKED, FLAGGED_FOR_REVIEW, MARK_REVIEWED (+ aliases)

@@ -113,6 +113,32 @@ def _sanitized_human_decision(item: dict) -> Optional[Dict[str, Any]]:
     }
 
 
+def _sanitized_automated_decision(item: dict) -> Optional[Dict[str, Any]]:
+    raw = item.get("automated_decision")
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "decision": raw.get("decision"),
+        "decision_source": raw.get("decision_source", "AUTOMATIC"),
+        "predicted_class": raw.get("predicted_class"),
+        "confidence": raw.get("confidence"),
+        "reason": raw.get("reason"),
+        "decided_at": raw.get("decided_at"),
+    }
+
+
+def _needs_initial_manual_review(item: dict) -> bool:
+    """Return True for content awaiting initial human moderation, excluding automatic blocks and pending appeals."""
+    if item.get("admin_reviewed", False) or item.get("appeal_status") == "PENDING" or is_legacy_appealed_item(item):
+        return False
+    status_val = item.get("moderation_status")
+    if status_val == "FLAGGED_FOR_REVIEW":
+        return True
+    if status_val == "BLOCKED" and item.get("decision_source") != "AUTOMATIC":
+        return True
+    return False
+
+
 def _admin_content(item: dict, content_type: str) -> AdminContentResponse:
     return AdminContentResponse(
         id=item["id"],
@@ -121,8 +147,10 @@ def _admin_content(item: dict, content_type: str) -> AdminContentResponse:
         ai_prediction=item.get("ai_prediction"),
         moderation_recommendation=item.get("moderation_recommendation"),
         moderation_status=item.get("moderation_status", "UNKNOWN"),
+        decision_source=item.get("decision_source"),
         moderation_explanation=item.get("moderation_explanation"),
         rejection_reason=item.get("rejection_reason"),
+        automated_decision=_sanitized_automated_decision(item),
         human_decision=_sanitized_human_decision(item),
         admin_reviewed=bool(item.get("admin_reviewed", False)),
         appeal_status=item.get("appeal_status"),
@@ -150,7 +178,10 @@ async def get_review_queue(request: Request, admin: dict = Depends(require_moder
     for content_type, collection_name in (("post", "posts"), ("comment", "comments")):
         if db_manager.use_mongo and db_manager.db is not None:
             cursor = db_manager.db[collection_name].find({
-                "moderation_status": {"$in": ["FLAGGED_FOR_REVIEW", "BLOCKED"]},
+                "$or": [
+                    {"moderation_status": "FLAGGED_FOR_REVIEW"},
+                    {"moderation_status": "BLOCKED", "decision_source": {"$ne": "AUTOMATIC"}},
+                ],
                 "admin_reviewed": {"$ne": True},
                 "appeal_status": {"$ne": "PENDING"},
             }).sort("created_at", -1)
@@ -161,10 +192,7 @@ async def get_review_queue(request: Request, admin: dict = Depends(require_moder
         else:
             items = [
                 item for item in db_manager._collections.get(collection_name, [])
-                if item.get("moderation_status") in {"FLAGGED_FOR_REVIEW", "BLOCKED"}
-                and not item.get("admin_reviewed", False)
-                and item.get("appeal_status") != "PENDING"
-                and not is_legacy_appealed_item(item)
+                if _needs_initial_manual_review(item)
             ]
         queued.extend(_admin_content(item, content_type) for item in items)
     return sorted(queued, key=lambda item: item.created_at, reverse=True)
@@ -247,16 +275,19 @@ async def review_post(
     logged_rejection_reason: Optional[str] = item.get("rejection_reason")
     if action == "BLOCKED":
         update_fields["moderation_status"] = "BLOCKED"
+        update_fields["decision_source"] = "HUMAN"
         update_fields["rejection_reason"] = cleaned_reason
         update_fields["moderation_explanation"] = f"Rejected by moderator: {cleaned_reason}"
         logged_rejection_reason = cleaned_reason
     elif action == "APPROVED":
         update_fields["moderation_status"] = "APPROVED"
+        update_fields["decision_source"] = "HUMAN"
         update_fields["rejection_reason"] = None
         update_fields["moderation_explanation"] = "Approved by human moderator and published."
         logged_rejection_reason = None
     elif action == "FLAGGED_FOR_REVIEW":
         update_fields["moderation_status"] = "FLAGGED_FOR_REVIEW"
+        update_fields["decision_source"] = "HUMAN"
         update_fields["rejection_reason"] = None
         update_fields["moderation_explanation"] = "Flagged by human moderator for secondary review."
         logged_rejection_reason = None
@@ -336,6 +367,8 @@ async def get_moderation_history(request: Request, admin: dict = Depends(require
             "confidence": log.get("confidence"),
             "recommendation": log.get("recommendation"),
             "action_taken": log.get("action_taken"),
+            "decision_source": log.get("decision_source"),
+            "automated_decision": _sanitized_automated_decision(log),
             "timestamp": log.get("timestamp"),
             "appeal_requested_at": log.get("appeal_requested_at"),
             "appeal_status": log.get("appeal_status"),
@@ -568,12 +601,27 @@ async def get_analytics(request: Request, admin: dict = Depends(require_admin)):
 
     from app.core.config import settings as app_settings
     eval_results = get_latest_evaluation()
+    auto_approved_count = sum(
+        1 for item in all_items
+        if item.get("moderation_status") == "APPROVED" and item.get("decision_source") == "AUTOMATIC"
+    )
+    auto_blocked_count = sum(
+        1 for item in all_items
+        if item.get("moderation_status") == "BLOCKED" and item.get("decision_source") == "AUTOMATIC"
+    )
     model_information = {
         "model_name": inference_service.model_name,
         "model_version": inference_service.model_version,
         "model_revision": getattr(inference_service, "model_revision", None),
         "inference_backend": "transformer" if inference_service.is_loaded else "heuristic fallback",
         "auto_moderation_enabled": app_settings.ENABLE_AUTO_MODERATION,
+        "thresholds": {
+            "normal_auto_approve": app_settings.AUTO_APPROVE_NORMAL_THRESHOLD,
+            "offensive_auto_block": app_settings.AUTO_BLOCK_OFFENSIVE_THRESHOLD,
+            "hate_speech_auto_block": app_settings.AUTO_BLOCK_HATE_THRESHOLD,
+        },
+        "auto_approved_count": auto_approved_count,
+        "auto_blocked_count": auto_blocked_count,
         "scores_calibrated": False,
     }
 
@@ -592,8 +640,7 @@ async def get_analytics(request: Request, admin: dict = Depends(require_admin)):
         moderation_history_count=len(mod_history),
         pending_manual_reviews=sum(
             1 for item in all_items
-            if item.get("moderation_status") in {"FLAGGED_FOR_REVIEW", "BLOCKED"}
-            and not item.get("admin_reviewed", False)
+            if _needs_initial_manual_review(item)
         ),
         model_evaluation=eval_results,
         model_information=model_information,

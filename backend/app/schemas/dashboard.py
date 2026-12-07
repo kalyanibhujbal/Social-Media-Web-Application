@@ -11,6 +11,8 @@ class ModerationHistoryItem(BaseModel):
     confidence: float
     recommendation: Optional[str] = None
     action_taken: str
+    decision_source: Optional[str] = None
+    automated_decision: Optional[Dict[str, Any]] = None
     timestamp: str
     appeal_requested_at: Optional[str] = None
     appeal_status: Optional[str] = None
@@ -74,8 +76,10 @@ class AdminContentResponse(BaseModel):
     ai_prediction: Optional[Dict[str, Any]] = None
     moderation_recommendation: Optional[str] = None
     moderation_status: str
+    decision_source: Optional[str] = None
     moderation_explanation: Optional[str] = None
     rejection_reason: Optional[str] = None
+    automated_decision: Optional[Dict[str, Any]] = None
     human_decision: Optional[Dict[str, Any]] = None
     admin_reviewed: bool = False
     appeal_status: Optional[str] = None

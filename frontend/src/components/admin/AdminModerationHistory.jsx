@@ -26,6 +26,7 @@ export const AdminModerationHistory = ({ history }) => {
         <tbody>
           {history.map((row, idx) => {
             const hr = row.human_review;
+            const ad = row.automated_decision;
             const ar = row.appeal_resolution;
             const appealStatus = row.appeal_status || ar?.decision || null;
             const isAppealedPending = (
@@ -34,11 +35,14 @@ export const AdminModerationHistory = ({ history }) => {
             );
             const decisionLabel = hr
               ? `${hr.decision || hr.review_action || 'Reviewed'}${hr.reviewer_role ? ` (${hr.reviewer_role})` : ''}`
-              : '—';
-            const decisionText = isAppealedPending && hr
-              ? `Prior: ${decisionLabel} · Appealed for re-review`
+              : row.decision_source === 'AUTOMATIC' || ad
+                ? `${ad?.decision || row.action_taken || 'AUTOMATIC'} (AUTOMATIC)`
+                : 'Pending human review';
+            const decisionText = isAppealedPending && (hr || ad)
+              ? `Prior: ${hr ? decisionLabel : `${ad?.decision || 'BLOCKED'} (AUTOMATIC)`} · Appealed for re-review`
               : decisionLabel;
             const reasonText = hr?.rejection_reason
+              || ad?.reason
               || (row.action_taken === 'BLOCKED' ? 'No rejection reason recorded (legacy)' : '—');
             const appealText = ar
               ? `${ar.decision}${ar.resolution_reason ? `: ${ar.resolution_reason}` : ''}`

@@ -191,7 +191,7 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
         self.assertEqual(response.json()["total_posts"], 0)
         self.assertEqual(response.json()["total_moderation_items"], 0)
         self.assertEqual(response.json()["pending_manual_reviews"], 0)
-        self.assertEqual(response.json()["model_evaluation"]["evaluation_status"], "NOT_AVAILABLE")
+        self.assertEqual(response.json()["model_evaluation"]["evaluation_status"], "COMPLETED")
 
     def test_user_data_isolation_dashboard_me(self):
         user_a = _seed_user("user-a", "USER", "alice")

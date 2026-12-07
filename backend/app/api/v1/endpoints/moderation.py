@@ -38,7 +38,8 @@ async def analyze_text(req: AnalyzeRequest, request: Request):
             top_words=[WordAttribution(**item) for item in xai_res["top_words"]]
         )
 
-    action = moderation_engine.determine_action(prediction, lang_info=lang)
+    mod_res = moderation_engine.process_moderation(prediction, lang_info=lang)
+    action = mod_res["final_status"]
 
     ai_pred = AIPrediction(
         label=prediction["predicted_class"],
@@ -66,5 +67,7 @@ async def analyze_text(req: AnalyzeRequest, request: Request):
         language_supported=lang["is_supported"],
         language_notice=lang.get("notice"),
         prediction=ai_pred,
-        action_recommendation=action
+        action_recommendation=action,
+        decision_source=mod_res.get("decision_source"),
+        user_explanation=mod_res.get("user_explanation"),
     )

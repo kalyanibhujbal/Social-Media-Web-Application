@@ -62,6 +62,12 @@ def blocking_decision_key(item: dict) -> str:
             return str(human_decision["decision_id"])
         if human_decision.get("reviewed_at"):
             return f"human:{human_decision['reviewed_at']}"
+    automated_decision = item.get("automated_decision")
+    if isinstance(automated_decision, dict) and automated_decision.get("decision") == "BLOCKED":
+        if automated_decision.get("decision_id"):
+            return str(automated_decision["decision_id"])
+        if automated_decision.get("decided_at"):
+            return f"auto:{automated_decision['decided_at']}"
     if item.get("updated_at") and item.get("admin_reviewed"):
         return f"reviewed:{item['updated_at']}"
     return f"initial:{item.get('created_at', 'legacy')}"
@@ -161,6 +167,7 @@ async def _sync_moderation_log(
 
 def _sanitize_history_row(log: dict) -> dict:
     hr = log.get("human_review") or {}
+    ad = log.get("automated_decision") or {}
     ar = log.get("appeal_resolution") or {}
     return {
         "content_id": log.get("content_id", log.get("post_id")),
@@ -169,6 +176,18 @@ def _sanitize_history_row(log: dict) -> dict:
         "confidence": log.get("confidence"),
         "recommendation": log.get("recommendation"),
         "action_taken": log.get("action_taken"),
+        "decision_source": log.get("decision_source"),
+        "automated_decision": (
+            {
+                "decision": ad.get("decision"),
+                "decision_source": ad.get("decision_source", "AUTOMATIC"),
+                "predicted_class": ad.get("predicted_class"),
+                "confidence": ad.get("confidence"),
+                "reason": ad.get("reason"),
+                "decided_at": ad.get("decided_at"),
+            }
+            if ad else None
+        ),
         "timestamp": log.get("timestamp"),
         "appeal_requested_at": log.get("appeal_requested_at"),
         "appeal_status": log.get("appeal_status"),
@@ -309,7 +328,13 @@ async def submit_content_appeal(
         now_iso = datetime.now(timezone.utc).isoformat()
         appeal_id = str(uuid.uuid4())
         human_decision = item.get("human_decision") if isinstance(item.get("human_decision"), dict) else {}
-        original_rejection_reason = item.get("rejection_reason") or human_decision.get("rejection_reason")
+        automated_decision = item.get("automated_decision") if isinstance(item.get("automated_decision"), dict) else {}
+        is_human_block = human_decision.get("decision") == "BLOCKED"
+        original_rejection_reason = (
+            item.get("rejection_reason")
+            or (human_decision.get("rejection_reason") if is_human_block else None)
+            or automated_decision.get("reason")
+        )
         appeal_doc = {
             "id": appeal_id,
             "content_id": content_id,
@@ -320,10 +345,26 @@ async def submit_content_appeal(
             "created_at": now_iso,
             "status": "PENDING",
             "blocking_decision_key": block_key,
-            "original_decision": human_decision.get("decision") or current_status,
-            "original_review_action": human_decision.get("review_action"),
-            "original_reviewer_role": human_decision.get("reviewer_role"),
-            "original_reviewed_at": human_decision.get("reviewed_at"),
+            "original_decision": (
+                human_decision.get("decision")
+                if is_human_block
+                else (automated_decision.get("decision") or current_status)
+            ),
+            "original_review_action": (
+                human_decision.get("review_action")
+                if is_human_block
+                else ("AUTOMATIC_BLOCK" if automated_decision.get("decision") == "BLOCKED" or item.get("decision_source") == "AUTOMATIC" else None)
+            ),
+            "original_reviewer_role": (
+                human_decision.get("reviewer_role")
+                if is_human_block
+                else ("AUTOMATIC_SYSTEM" if automated_decision.get("decision") == "BLOCKED" or item.get("decision_source") == "AUTOMATIC" else None)
+            ),
+            "original_reviewed_at": (
+                human_decision.get("reviewed_at")
+                if is_human_block
+                else (automated_decision.get("decided_at") or item.get("created_at"))
+            ),
             "original_rejection_reason": original_rejection_reason,
             "resolution_reason": None,
             "resolved_at": None,
@@ -710,7 +751,9 @@ async def resolve_content_appeal(
         }
         if target_status == "ACCEPTED":
             content_updates["moderation_explanation"] = f"Appeal accepted by moderator: {cleaned_reason}"
+            content_updates["decision_source"] = "HUMAN_APPEAL"
         else:
+            content_updates["decision_source"] = "HUMAN_APPEAL"
             # Preserve existing rejection explanation/reason cleanly on rejected appeals
             if not item.get("rejection_reason") and resolved_appeal.get("original_rejection_reason"):
                 content_updates["rejection_reason"] = resolved_appeal["original_rejection_reason"]

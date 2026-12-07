@@ -16,7 +16,7 @@ from app.services.preprocessing import TextPreprocessor
 from app.services.lang_detect import LanguageDetector
 from app.services.model_inference import inference_service
 from app.services.xai_engine import xai_engine
-from app.services.moderation_engine import moderation_engine
+from app.services.moderation_engine import PUBLIC_MODERATION_REDACTED_FIELDS, moderation_engine
 from app.services.audit_logger import audit_logger
 from app.core.database import db_manager
 from app.middleware.rate_limit import rate_limit_check
@@ -101,7 +101,10 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
             "language_notice": None,
             "moderation_recommendation": "Publish",
             "moderation_status": "APPROVED",
+            "decision_source": None,
             "moderation_explanation": "No text was submitted. Media is not analyzed by the moderation model.",
+            "rejection_reason": None,
+            "automated_decision": None,
             "ai_prediction": None,
             "detected_language": "und",
         }
@@ -151,6 +154,9 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
             is_fallback=prediction.get("is_fallback", False),
         )
     mod_res = moderation_engine.process_moderation(prediction, lang_info=lang)
+    decision_source = mod_res.get("decision_source") or (
+        "HUMAN_REQUIRED" if mod_res["final_status"] == "FLAGGED_FOR_REVIEW" else "AUTOMATIC"
+    )
     return {
         "content": sanitized_text,
         "language": lang["code"],
@@ -158,7 +164,10 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
         "language_notice": lang.get("notice"),
         "moderation_recommendation": mod_res["recommendation"],
         "moderation_status": mod_res["final_status"],
+        "decision_source": decision_source,
         "moderation_explanation": mod_res["user_explanation"],
+        "rejection_reason": mod_res.get("rejection_reason"),
+        "automated_decision": mod_res.get("automated_decision"),
         "ai_prediction": {
             "label": prediction["predicted_class"],
             "predicted_class": prediction["predicted_class"],
@@ -211,7 +220,11 @@ def _build_post(
         "language_notice": moderation["language_notice"],
         "moderation_recommendation": moderation["moderation_recommendation"],
         "moderation_status": moderation["moderation_status"],
+        "decision_source": moderation.get("decision_source"),
         "moderation_explanation": moderation["moderation_explanation"],
+        "rejection_reason": moderation.get("rejection_reason"),
+        "automated_decision": moderation.get("automated_decision"),
+        "admin_reviewed": False,
         "ai_prediction": moderation["ai_prediction"],
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -316,6 +329,8 @@ async def _save_post(post_doc: dict, current_user: dict) -> None:
                 "confidence": post_doc["ai_prediction"]["confidence"],
                 "recommendation": post_doc["moderation_recommendation"],
                 "action_taken": post_doc["moderation_status"],
+                "decision_source": post_doc.get("decision_source"),
+                "automated_decision": post_doc.get("automated_decision"),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
     else:
@@ -330,6 +345,8 @@ async def _save_post(post_doc: dict, current_user: dict) -> None:
                 "confidence": post_doc["ai_prediction"]["confidence"],
                 "recommendation": post_doc["moderation_recommendation"],
                 "action_taken": post_doc["moderation_status"],
+                "decision_source": post_doc.get("decision_source"),
+                "automated_decision": post_doc.get("automated_decision"),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
 
@@ -339,7 +356,7 @@ async def _save_post(post_doc: dict, current_user: dict) -> None:
         actor_role=current_user["role"],
         event_type=f"{content_type}_CREATED",
         resource_id=post_doc["id"],
-        details=f"{content_type.title()} created. Moderation status: {post_doc['moderation_status']}.",
+        details=f"{content_type.title()} created. Moderation status: {post_doc['moderation_status']} ({post_doc.get('decision_source')}).",
     )
     if post_doc["moderation_status"] != "APPROVED":
         await create_notification(
@@ -416,13 +433,7 @@ async def _post_responses(posts: list[dict], current_user: dict | None) -> list[
             "saved_by_me": post["id"] in saved_ids,
         }
         if not is_owner:
-            payload["rejection_reason"] = None
-            payload["human_decision"] = None
-            payload["admin_reviewed"] = None
-            payload["appeal_requested_at"] = None
-            payload["appeal_status"] = None
-            payload["appeal"] = None
-            payload["moderation_explanation"] = None
+            payload.update(PUBLIC_MODERATION_REDACTED_FIELDS)
         responses.append(PostResponse(**payload))
     return responses
 
@@ -706,8 +717,10 @@ async def update_article(
             "language_notice": moderation["language_notice"],
             "moderation_recommendation": moderation["moderation_recommendation"],
             "moderation_status": moderation["moderation_status"],
+            "decision_source": moderation["decision_source"],
             "moderation_explanation": moderation["moderation_explanation"],
-            "rejection_reason": None,
+            "rejection_reason": moderation["rejection_reason"],
+            "automated_decision": moderation["automated_decision"],
             "human_decision": None,
             "admin_reviewed": False,
             "appeal_requested_at": None,
@@ -732,6 +745,11 @@ async def update_article(
                         "confidence": moderation["ai_prediction"]["confidence"],
                         "recommendation": moderation["moderation_recommendation"],
                         "action_taken": moderation["moderation_status"],
+                        "decision_source": moderation["decision_source"],
+                        "automated_decision": moderation["automated_decision"],
+                        "human_review": None,
+                        "appeal_resolution": None,
+                        "appeal_status": None,
                         "timestamp": updates["updated_at"],
                     }},
                     upsert=True,
@@ -744,6 +762,11 @@ async def update_article(
                         "confidence": moderation["ai_prediction"]["confidence"],
                         "recommendation": moderation["moderation_recommendation"],
                         "action_taken": moderation["moderation_status"],
+                        "decision_source": moderation["decision_source"],
+                        "automated_decision": moderation["automated_decision"],
+                        "human_review": None,
+                        "appeal_resolution": None,
+                        "appeal_status": None,
                         "timestamp": updates["updated_at"],
                     })
                     break
@@ -856,8 +879,10 @@ async def update_post(
             "language_notice": moderation["language_notice"],
             "moderation_recommendation": moderation["moderation_recommendation"],
             "moderation_status": moderation["moderation_status"],
+            "decision_source": moderation["decision_source"],
             "moderation_explanation": moderation["moderation_explanation"],
-            "rejection_reason": None,
+            "rejection_reason": moderation["rejection_reason"],
+            "automated_decision": moderation["automated_decision"],
             "human_decision": None,
             "admin_reviewed": False,
             "appeal_requested_at": None,
@@ -890,6 +915,11 @@ async def update_post(
                         "confidence": moderation["ai_prediction"]["confidence"],
                         "recommendation": moderation["moderation_recommendation"],
                         "action_taken": moderation["moderation_status"],
+                        "decision_source": moderation["decision_source"],
+                        "automated_decision": moderation["automated_decision"],
+                        "human_review": None,
+                        "appeal_resolution": None,
+                        "appeal_status": None,
                         "timestamp": now,
                     }},
                     upsert=True,
@@ -911,6 +941,11 @@ async def update_post(
                     "confidence": moderation["ai_prediction"]["confidence"],
                     "recommendation": moderation["moderation_recommendation"],
                     "action_taken": moderation["moderation_status"],
+                    "decision_source": moderation["decision_source"],
+                    "automated_decision": moderation["automated_decision"],
+                    "human_review": None,
+                    "appeal_resolution": None,
+                    "appeal_status": None,
                     "timestamp": now,
                 }
                 if existing_log:
@@ -1084,15 +1119,7 @@ async def get_saved_posts(current_user: dict = Depends(get_current_user)):
         "like_count": like_counts.get(p["id"], 0),
         "liked_by_me": p["id"] in liked_ids,
         "saved_by_me": True,
-        **({} if p.get("author_id") == current_user["id"] else {
-            "rejection_reason": None,
-            "human_decision": None,
-            "admin_reviewed": None,
-            "appeal_requested_at": None,
-            "appeal_status": None,
-            "appeal": None,
-            "moderation_explanation": None,
-        }),
+        **({} if p.get("author_id") == current_user["id"] else PUBLIC_MODERATION_REDACTED_FIELDS),
     }) for p in posts]
 
 

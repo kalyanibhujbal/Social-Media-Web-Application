@@ -69,13 +69,19 @@ export const formatHumanDecisionAction = (humanRecord) => {
 export const getUserModerationSummary = (item) => {
   const status = item?.moderation_status || 'APPROVED';
   const humanRecord = item?.human_decision || item?.human_review || null;
+  const automatedRecord = item?.automated_decision || null;
   const appeal = item?.appeal || null;
   const appealResolution = item?.appeal_resolution || null;
   const appealStatus = item?.appeal_status || appeal?.status || appealResolution?.decision || null;
+  const isAutomatedDecision = Boolean(
+    item?.decision_source === 'AUTOMATIC'
+    || (automatedRecord && (automatedRecord.decision === status || !humanRecord)),
+  );
   const storedReason = (
     appeal?.original_rejection_reason
     || item?.rejection_reason
     || humanRecord?.rejection_reason
+    || automatedRecord?.reason
     || ''
   ).trim();
   const rawExplanation = (item?.moderation_explanation || '').trim();
@@ -103,6 +109,7 @@ export const getUserModerationSummary = (item) => {
       appealStatus: 'PENDING',
       appealPending: true,
       canSubmitAppeal: false,
+      isAutomated: false,
       statusLabel: 'Appeal pending human review',
       headline: 'Appeal pending human review',
       rejectionReason: storedReason || null,
@@ -114,9 +121,11 @@ export const getUserModerationSummary = (item) => {
       isLegacyWithoutReason: !storedReason,
       isLegacyAppealWithoutReason: !appealReason,
       detail: 'Content remains blocked and unpublished while a moderator reviews your appeal.',
-      reviewedAt: humanRecord?.reviewed_at || null,
+      reviewedAt: humanRecord?.reviewed_at || automatedRecord?.decided_at || null,
       appealRequestedAt: appealSubmittedAt,
-      humanActionLabel: humanRecord ? `Prior decision: ${formatHumanDecisionAction(humanRecord)}` : 'Appeal pending',
+      humanActionLabel: humanRecord
+        ? `Prior decision: ${formatHumanDecisionAction(humanRecord)}`
+        : (isAutomatedDecision ? 'Prior decision: Automatically blocked by AI moderation' : 'Appeal pending'),
     };
   }
 
@@ -127,6 +136,7 @@ export const getUserModerationSummary = (item) => {
       appealStatus: 'ACCEPTED',
       appealPending: false,
       canSubmitAppeal: false,
+      isAutomated: false,
       statusLabel: 'Appeal accepted and published',
       headline: 'Appeal accepted — published',
       rejectionReason: storedReason || null,
@@ -151,6 +161,7 @@ export const getUserModerationSummary = (item) => {
       appealStatus: 'REJECTED',
       appealPending: false,
       canSubmitAppeal: false,
+      isAutomated: false,
       statusLabel: 'Appeal rejected — unpublished',
       headline: 'Appeal rejected — content remains unpublished',
       rejectionReason: storedReason || null,
@@ -169,6 +180,31 @@ export const getUserModerationSummary = (item) => {
   }
 
   if (status === 'BLOCKED') {
+    const humanBlocked = humanRecord?.decision === 'BLOCKED' || Boolean(item?.admin_reviewed);
+    if (isAutomatedDecision && !humanBlocked) {
+      return {
+        stateKey: 'REJECTED',
+        status,
+        appealStatus: null,
+        appealPending: false,
+        canSubmitAppeal: true,
+        isAutomated: true,
+        statusLabel: 'Automatically blocked (not published)',
+        headline: 'Automatically blocked by AI moderation (not published)',
+        rejectionReason: storedReason || null,
+        originalRejectionReason: storedReason || null,
+        appealReason: null,
+        appealSubmittedAt: null,
+        appealResolutionReason: null,
+        appealResolvedAt: null,
+        isLegacyWithoutReason: !storedReason,
+        isLegacyAppealWithoutReason: false,
+        detail: storedReason ? '' : 'Blocked automatically based on high-confidence policy risk signals.',
+        reviewedAt: automatedRecord?.decided_at || item?.created_at || null,
+        appealRequestedAt: null,
+        humanActionLabel: 'Automatically blocked by AI moderation',
+      };
+    }
     if (storedReason) {
       return {
         stateKey: 'REJECTED',
@@ -176,6 +212,7 @@ export const getUserModerationSummary = (item) => {
         appealStatus: null,
         appealPending: false,
         canSubmitAppeal: true,
+        isAutomated: false,
         statusLabel: 'Rejected and not published',
         headline: 'Rejected by human moderation (not published)',
         rejectionReason: storedReason,
@@ -198,6 +235,7 @@ export const getUserModerationSummary = (item) => {
       appealStatus: null,
       appealPending: false,
       canSubmitAppeal: true,
+      isAutomated: false,
       statusLabel: 'Rejected and not published',
       headline: 'Rejected by moderation (not published)',
       rejectionReason: null,
@@ -217,14 +255,24 @@ export const getUserModerationSummary = (item) => {
 
   if (status === 'APPROVED') {
     const humanApproved = humanRecord?.decision === 'APPROVED' || item?.admin_reviewed === true;
+    const autoApproved = !humanApproved && isAutomatedDecision;
     return {
       stateKey: 'APPROVED',
       status,
       appealStatus: null,
       appealPending: false,
       canSubmitAppeal: false,
-      statusLabel: humanApproved ? 'Approved by moderator and published' : 'Published',
-      headline: humanApproved ? 'Approved by human moderation and published' : 'Published',
+      isAutomated: autoApproved,
+      statusLabel: humanApproved
+        ? 'Approved by moderator and published'
+        : autoApproved
+          ? 'Automatically approved and published'
+          : 'Published',
+      headline: humanApproved
+        ? 'Approved by human moderation and published'
+        : autoApproved
+          ? 'Automatically approved and published'
+          : 'Published',
       rejectionReason: null,
       originalRejectionReason: null,
       appealReason: null,
@@ -236,11 +284,15 @@ export const getUserModerationSummary = (item) => {
       detail: safeExplanation || (
         humanApproved
           ? 'Approved by a human moderator and visible to readers.'
-          : 'Published.'
+          : autoApproved
+            ? 'Automatically approved and published by AI moderation with high confidence.'
+            : 'Published.'
       ),
-      reviewedAt: humanRecord?.reviewed_at || null,
+      reviewedAt: humanRecord?.reviewed_at || (autoApproved ? automatedRecord?.decided_at : null) || null,
       appealRequestedAt: null,
-      humanActionLabel: humanRecord ? formatHumanDecisionAction(humanRecord) : null,
+      humanActionLabel: humanRecord
+        ? formatHumanDecisionAction(humanRecord)
+        : (autoApproved ? 'Automatically approved by AI moderation' : null),
     };
   }
 
@@ -250,6 +302,7 @@ export const getUserModerationSummary = (item) => {
     appealStatus: null,
     appealPending: false,
     canSubmitAppeal: false,
+    isAutomated: false,
     statusLabel: 'Pending initial human review',
     headline: 'Pending initial human review',
     rejectionReason: null,

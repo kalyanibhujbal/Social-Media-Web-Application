@@ -529,4 +529,90 @@ test('Issue 2 & 3: visibility helpers and PostCard/AdminModerationHistory SSR fo
     'utf8',
   );
   assert.doesNotMatch(dashboardSource, /Request review \(appeal\)/);
+
+  // 9. Final Phase: Automatic approval & automatic blocking UI distinctions + appeal support
+  const autoApprovedPost = {
+    id: 'p-auto-approved',
+    author_id: 'user-1',
+    author_username: 'alice',
+    content: 'Thoughtful community science update.',
+    content_type: 'POST',
+    created_at: '2026-12-07T09:00:00Z',
+    moderation_status: 'APPROVED',
+    decision_source: 'AUTOMATIC',
+    admin_reviewed: false,
+    automated_decision: {
+      decision: 'APPROVED',
+      decision_source: 'AUTOMATIC',
+      predicted_class: 'Normal',
+      confidence: 0.99,
+      decided_at: '2026-12-07T09:00:00Z',
+    },
+    ai_prediction: { label: 'Normal', predicted_class: 'Normal', confidence: 0.99, confidence_level: 'HIGH', probabilities: { Normal: 0.99, Offensive: 0.005, 'Hate Speech': 0.005 } },
+  };
+  assert.equal(getSubmissionFeedbackTitle(autoApprovedPost), 'Automatically approved and published.');
+  const autoApprovedHtml = await renderComponent(
+    '/src/components/posts/PostCard.jsx',
+    'PostCard',
+    { post: autoApprovedPost, showApprovedStatus: true },
+    { authUser: owner },
+  );
+  assert.match(autoApprovedHtml, /Automatically approved and published/);
+  assert.doesNotMatch(autoApprovedHtml, /Approved by human moderation/);
+
+  const autoBlockedPost = {
+    id: 'p-auto-blocked',
+    author_id: 'user-1',
+    author_username: 'alice',
+    content: 'Hostile insult sample',
+    content_type: 'POST',
+    created_at: '2026-12-07T09:05:00Z',
+    moderation_status: 'BLOCKED',
+    decision_source: 'AUTOMATIC',
+    admin_reviewed: false,
+    rejection_reason: 'Automatically blocked by OpenVibe AI moderation for high-confidence offensive language (98.0% model confidence).',
+    automated_decision: {
+      decision_id: 'auto-dec-1',
+      decision: 'BLOCKED',
+      decision_source: 'AUTOMATIC',
+      predicted_class: 'Offensive',
+      confidence: 0.98,
+      reason: 'Automatically blocked by OpenVibe AI moderation for high-confidence offensive language (98.0% model confidence).',
+      decided_at: '2026-12-07T09:05:00Z',
+    },
+    ai_prediction: { label: 'Offensive', predicted_class: 'Offensive', confidence: 0.98, confidence_level: 'HIGH', probabilities: { Normal: 0.01, Offensive: 0.98, 'Hate Speech': 0.01 } },
+  };
+  assert.match(getSubmissionFeedbackTitle(autoBlockedPost), /Automatically blocked and not published/);
+  const autoBlockedSummary = getUserModerationSummary(autoBlockedPost);
+  assert.equal(autoBlockedSummary.isAutomated, true);
+  assert.equal(autoBlockedSummary.canSubmitAppeal, true);
+  const autoBlockedHtml = await renderComponent(
+    '/src/components/posts/PostCard.jsx',
+    'PostCard',
+    { post: autoBlockedPost, showApprovedStatus: true },
+    { authUser: owner },
+  );
+  assert.match(autoBlockedHtml, /Automatically blocked by AI moderation \(not published\)/);
+  assert.doesNotMatch(autoBlockedHtml, /Rejected by human moderation/);
+  assert.equal((autoBlockedHtml.match(/Submit appeal/g) || []).length, 1);
+  assert.equal((autoBlockedHtml.match(/Automatically blocked by OpenVibe AI moderation for high-confidence offensive language/g) || []).length, 1);
+
+  const autoHistoryHtml = await renderComponent(
+    '/src/components/admin/AdminModerationHistory.jsx',
+    'AdminModerationHistory',
+    {
+      history: [{
+        content_id: 'p-auto-blocked',
+        content_type: 'post',
+        ai_label: 'Offensive',
+        confidence: 0.98,
+        action_taken: 'BLOCKED',
+        decision_source: 'AUTOMATIC',
+        automated_decision: { decision: 'BLOCKED', reason: 'High-confidence offensive language' },
+        timestamp: '2026-12-07T09:05:00Z',
+      }],
+    },
+  );
+  assert.match(autoHistoryHtml, /BLOCKED \(AUTOMATIC\)/);
+  assert.match(autoHistoryHtml, /High-confidence offensive language/);
 });

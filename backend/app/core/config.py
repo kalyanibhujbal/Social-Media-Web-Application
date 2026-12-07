@@ -41,7 +41,11 @@ class Settings(BaseSettings):
     UNCERTAIN_TOXICITY_THRESHOLD: float = Field(default=0.25, ge=0.0, le=1.0)
     CONFIDENCE_THRESHOLD_HIGH: float = 0.80
     CONFIDENCE_THRESHOLD_LOW: float = 0.50
-    # Keep automatic publishing and blocking disabled until dataset evaluation is complete.
+    # Evaluation-backed thresholds selected on eval_dataset.csv 'tune' split (held-out 'eval' split kept untouched during tuning).
+    AUTO_APPROVE_NORMAL_THRESHOLD: float = Field(default=0.85, ge=0.0, le=1.0)
+    AUTO_BLOCK_OFFENSIVE_THRESHOLD: float = Field(default=0.90, ge=0.0, le=1.0)
+    AUTO_BLOCK_HATE_THRESHOLD: float = Field(default=0.80, ge=0.0, le=1.0)
+    # Configurable safety switch: keep False by default in code; enable via backend/.env when evaluation supports automatic routing.
     ENABLE_AUTO_MODERATION: bool = False
 
     # Responsible AI

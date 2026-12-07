@@ -59,13 +59,21 @@ export const CommentSection = ({ postId }) => {
       if (parentCommentId) setReplyContent('');
       else setNewComment('');
       if (result.moderation_status === 'APPROVED') {
-        setNotice('Your comment was published.');
+        setNotice(
+          result.decision_source === 'AUTOMATIC'
+            ? 'Your comment was automatically approved and published.'
+            : 'Your comment was published.',
+        );
         setReplyingTo(null);
         await fetchComments();
       } else if (result.moderation_status === 'FLAGGED_FOR_REVIEW') {
         setNotice('Your comment was submitted for human review and is not visible yet.');
       } else {
-        setNotice('Your comment was not published. See its moderation result in your dashboard.');
+        setNotice(
+          result.decision_source === 'AUTOMATIC'
+            ? 'Your comment was automatically blocked and not published. You can view the reason or submit an appeal in your dashboard.'
+            : 'Your comment was not published. See its moderation result in your dashboard.',
+        );
       }
     } catch (err) {
       const message = err.message || '';

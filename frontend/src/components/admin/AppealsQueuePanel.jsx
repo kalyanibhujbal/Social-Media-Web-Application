@@ -215,7 +215,11 @@ export const AppealsQueuePanel = ({ appeals = [], onResolved }) => {
               <dd>{selectedAppeal.moderation_recommendation || '—'}</dd>
             </dl>
 
-            <h3 className="admin-subheading">Original human moderation decision</h3>
+            <h3 className="admin-subheading">
+              {selectedAppeal.original_review_action === 'AUTOMATIC_BLOCK'
+                ? 'Original automatic moderation decision'
+                : 'Original human moderation decision'}
+            </h3>
             <dl className="admin-dl" style={{ marginBottom: '1rem' }}>
               <dt>Original decision</dt>
               <dd>
@@ -228,7 +232,11 @@ export const AppealsQueuePanel = ({ appeals = [], onResolved }) => {
                 {selectedAppeal.original_rejection_reason || 'No rejection reason recorded (legacy record).'}
               </dd>
 
-              <dt>Original reviewed at</dt>
+              <dt>
+                {selectedAppeal.original_review_action === 'AUTOMATIC_BLOCK'
+                  ? 'Original automatic decision at'
+                  : 'Original reviewed at'}
+              </dt>
               <dd>{selectedAppeal.original_reviewed_at ? new Date(selectedAppeal.original_reviewed_at).toLocaleString() : '—'}</dd>
             </dl>
 

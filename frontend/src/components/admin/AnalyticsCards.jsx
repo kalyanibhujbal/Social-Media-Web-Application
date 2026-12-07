@@ -98,6 +98,24 @@ export const AnalyticsCards = ({ analytics }) => {
           <dd>{analytics.model_information?.model_name || 'Not loaded'}</dd>
           <dt>Model version</dt>
           <dd>{analytics.model_information?.model_version || '—'}</dd>
+          <dt>Automatic moderation</dt>
+          <dd>
+            {analytics.model_information?.auto_moderation_enabled
+              ? `Enabled (auto-approved: ${analytics.model_information?.auto_approved_count ?? 0}, auto-blocked: ${analytics.model_information?.auto_blocked_count ?? 0})`
+              : 'Disabled (all submissions routed to human review)'}
+          </dd>
+          {analytics.model_information?.thresholds && (
+            <>
+              <dt>Auto decision thresholds</dt>
+              <dd>
+                Normal ≥ {Math.round(analytics.model_information.thresholds.normal_auto_approve * 100)}%
+                {' · '}
+                Offensive ≥ {Math.round(analytics.model_information.thresholds.offensive_auto_block * 100)}%
+                {' · '}
+                Hate Speech ≥ {Math.round(analytics.model_information.thresholds.hate_speech_auto_block * 100)}%
+              </dd>
+            </>
+          )}
         </dl>
       </div>
     </div>

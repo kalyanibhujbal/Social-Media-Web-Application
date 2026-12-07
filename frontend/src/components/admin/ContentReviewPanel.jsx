@@ -174,10 +174,13 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
               </dd>
             </dl>
 
-            <h3 className="admin-subheading">Human moderation decision</h3>
+            <h3 className="admin-subheading">Moderation decision &amp; routing</h3>
             <dl className="admin-dl">
               <dt>Final status</dt>
               <dd>{post.moderation_status}</dd>
+
+              <dt>Decision source</dt>
+              <dd>{post.decision_source || (post.human_decision ? 'HUMAN' : 'HUMAN_REQUIRED')}</dd>
 
               <dt>Human decision</dt>
               <dd>
@@ -191,7 +194,7 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
 
               <dt>Rejection reason</dt>
               <dd>
-                {post.rejection_reason || post.human_decision?.rejection_reason
+                {post.rejection_reason || post.human_decision?.rejection_reason || post.automated_decision?.reason
                   || (post.moderation_status === 'BLOCKED' ? 'No rejection reason recorded (legacy record).' : '—')}
               </dd>
 

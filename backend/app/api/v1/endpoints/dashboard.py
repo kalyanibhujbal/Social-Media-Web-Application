@@ -117,6 +117,18 @@ async def get_user_dashboard(
             confidence=float(log.get("confidence", 0)),
             recommendation=log.get("recommendation"),
             action_taken=log.get("action_taken", "UNKNOWN"),
+            decision_source=log.get("decision_source"),
+            automated_decision=(
+                {
+                    "decision": log["automated_decision"].get("decision"),
+                    "decision_source": log["automated_decision"].get("decision_source", "AUTOMATIC"),
+                    "predicted_class": log["automated_decision"].get("predicted_class"),
+                    "confidence": log["automated_decision"].get("confidence"),
+                    "reason": log["automated_decision"].get("reason"),
+                    "decided_at": log["automated_decision"].get("decided_at"),
+                }
+                if isinstance(log.get("automated_decision"), dict) else None
+            ),
             timestamp=log.get("timestamp", ""),
             appeal_requested_at=log.get("appeal_requested_at"),
             appeal_status=log.get("appeal_status"),

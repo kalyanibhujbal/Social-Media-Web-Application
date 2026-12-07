@@ -38,13 +38,17 @@ export const isComposerValid = ({
 export const getSubmissionFeedbackTitle = (post) => {
   if (!post) return '';
   if (post.moderation_status === 'APPROVED') {
-    return 'Your content is live.';
+    return post.decision_source === 'AUTOMATIC'
+      ? 'Automatically approved and published.'
+      : 'Your content is live.';
   }
   if (post.moderation_status === 'FLAGGED_FOR_REVIEW') {
     return 'Submitted for human review. Your draft has been cleared.';
   }
   if (post.moderation_status === 'BLOCKED') {
-    return 'Your content was not published.';
+    return post.decision_source === 'AUTOMATIC'
+      ? 'Automatically blocked and not published. You can view the reason or appeal in your dashboard.'
+      : 'Your content was not published.';
   }
   return 'Your submission was recorded.';
 };
