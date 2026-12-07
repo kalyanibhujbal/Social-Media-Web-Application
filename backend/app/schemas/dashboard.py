@@ -13,6 +13,8 @@ class ModerationHistoryItem(BaseModel):
     action_taken: str
     timestamp: str
     appeal_requested_at: Optional[str] = None
+    appeal_status: Optional[str] = None
+    appeal_resolution: Optional[Dict[str, Any]] = None
     human_review: Optional[Dict[str, Any]] = None
 
 
@@ -76,4 +78,6 @@ class AdminContentResponse(BaseModel):
     rejection_reason: Optional[str] = None
     human_decision: Optional[Dict[str, Any]] = None
     admin_reviewed: bool = False
+    appeal_status: Optional[str] = None
+    appeal: Optional[Dict[str, Any]] = None
     created_at: str

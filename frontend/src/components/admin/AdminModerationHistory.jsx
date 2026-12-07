@@ -20,13 +20,18 @@ export const AdminModerationHistory = ({ history }) => {
             <th scope="col">Final status</th>
             <th scope="col">Human decision</th>
             <th scope="col">Rejection reason</th>
+            <th scope="col">Appeal outcome &amp; reason</th>
           </tr>
         </thead>
         <tbody>
           {history.map((row, idx) => {
             const hr = row.human_review;
-            const isAppealedPending = row.action_taken === 'FLAGGED_FOR_REVIEW'
-              && Boolean(row.appeal_requested_at || hr?.decision === 'BLOCKED');
+            const ar = row.appeal_resolution;
+            const appealStatus = row.appeal_status || ar?.decision || null;
+            const isAppealedPending = (
+              appealStatus === 'PENDING'
+              || (row.action_taken === 'FLAGGED_FOR_REVIEW' && Boolean(row.appeal_requested_at || hr?.decision === 'BLOCKED'))
+            );
             const decisionLabel = hr
               ? `${hr.decision || hr.review_action || 'Reviewed'}${hr.reviewer_role ? ` (${hr.reviewer_role})` : ''}`
               : '—';
@@ -35,6 +40,11 @@ export const AdminModerationHistory = ({ history }) => {
               : decisionLabel;
             const reasonText = hr?.rejection_reason
               || (row.action_taken === 'BLOCKED' ? 'No rejection reason recorded (legacy)' : '—');
+            const appealText = ar
+              ? `${ar.decision}${ar.resolution_reason ? `: ${ar.resolution_reason}` : ''}`
+              : isAppealedPending
+                ? 'Appeal pending human review'
+                : '—';
             return (
               <tr key={`${row.content_type}-${row.content_id}-${row.timestamp}-${idx}`}>
                 <td className="admin-time-cell">
@@ -47,6 +57,7 @@ export const AdminModerationHistory = ({ history }) => {
                 <td>{row.action_taken}</td>
                 <td>{decisionText}</td>
                 <td className="privacy-request-details">{reasonText}</td>
+                <td className="privacy-request-details">{appealText}</td>
               </tr>
             );
           })}

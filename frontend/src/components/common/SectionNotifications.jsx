@@ -1,5 +1,5 @@
 import React, { useCallback, useContext, useEffect, useState } from 'react';
-import { AlertCircle, Bell, BookOpen, CalendarDays, Globe2, Heart, LoaderCircle, MessageSquare, ShieldCheck, UserRoundPlus, UsersRound } from 'lucide-react';
+import { AlertCircle, Bell, BookOpen, CalendarDays, Globe2, Heart, LoaderCircle, MessageSquare, ShieldAlert, ShieldCheck, UserRoundPlus, UsersRound } from 'lucide-react';
 import { AuthContext } from '../../context/AuthContext';
 import { Avatar } from './Avatar';
 import { PostCard } from '../posts/PostCard';
@@ -23,6 +23,8 @@ const icons = {
   FOLLOW: UsersRound,
   MESSAGE: MessageSquare,
   MODERATION_RESULT: ShieldCheck,
+  APPEAL_ACCEPTED: ShieldCheck,
+  APPEAL_REJECTED: ShieldAlert,
 };
 
 const labels = {
@@ -43,6 +45,8 @@ const labels = {
   FOLLOW: 'started following you',
   MESSAGE: 'sent you a message',
   MODERATION_RESULT: 'your content has a moderation update',
+  APPEAL_ACCEPTED: 'your moderation appeal was accepted',
+  APPEAL_REJECTED: 'your moderation appeal was rejected',
   DISCOVERY_POST: 'recommended a public post for you',
 };
 
@@ -119,6 +123,10 @@ export const SectionNotifications = ({
         })), 0);
         return;
       }
+      if (['APPEAL_ACCEPTED', 'APPEAL_REJECTED', 'MODERATION_RESULT'].includes(notification.kind)) {
+        setActivePage('dashboard');
+        return;
+      }
       setActivePage(notification.section || section);
     } catch (err) {
       setError(err.message || 'This update could not be opened.');
@@ -145,6 +153,7 @@ export const SectionNotifications = ({
               <button type="button" className="section-notification-link" onClick={() => openNotification(notification)}>
                 <span><strong>{notification.actor_full_name || notification.actor_username || 'OpenVibe'}</strong> {labels[notification.kind] || 'updated your account'}.</span>
                 {notification.post_preview && <small>{notification.post_preview}</small>}
+                {notification.decision_reason && <small>Decision reason: {notification.decision_reason}</small>}
                 <time dateTime={notification.created_at}>{relativeTime(notification.created_at)}</time>
               </button>
               {!notification.is_read && <span className="section-notification-unread-dot" aria-label="Unread" />}

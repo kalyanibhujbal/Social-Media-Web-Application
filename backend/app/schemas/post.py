@@ -55,6 +55,19 @@ class HumanModerationDecision(BaseModel):
     rejection_reason: Optional[str] = None
     reviewed_at: Optional[str] = None
 
+class AppealSummary(BaseModel):
+    """Owner/admin-safe appeal lifecycle summary."""
+    id: str
+    status: Literal["PENDING", "ACCEPTED", "REJECTED"]
+    appeal_reason: Optional[str] = None
+    submitted_at: Optional[str] = None
+    original_decision: Optional[str] = None
+    original_rejection_reason: Optional[str] = None
+    resolution_reason: Optional[str] = None
+    resolved_at: Optional[str] = None
+    resolver_role: Optional[str] = None
+    is_legacy_appeal: bool = False
+
 class PostResponse(BaseModel):
     id: str
     author_id: str
@@ -76,6 +89,8 @@ class PostResponse(BaseModel):
     human_decision: Optional[HumanModerationDecision] = None
     admin_reviewed: Optional[bool] = None
     appeal_requested_at: Optional[str] = None
+    appeal_status: Optional[str] = None
+    appeal: Optional[AppealSummary] = None
     ai_prediction: Optional[AIPrediction] = None
     created_at: str
     edited_at: Optional[str] = None

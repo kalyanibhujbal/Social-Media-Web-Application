@@ -60,4 +60,44 @@ class DeleteAccountRequest(BaseModel):
     confirm_deletion: bool = False
 
 class AppealRequest(BaseModel):
-    reason: str = Field(..., min_length=5, max_length=1000)
+    reason: str = Field(..., min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_appeal_reason(cls, value: str) -> str:
+        import re
+        cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", value or "")
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if len(cleaned) < 5:
+            raise ValueError("Enter a clear appeal reason of at least 5 characters.")
+        return cleaned
+
+
+class AdminAppealDecisionAction(BaseModel):
+    action: str  # ACCEPT / REJECT (or ACCEPTED / REJECTED)
+    confirm_action: bool = False
+    decision_reason: Optional[str] = Field(None, max_length=500)
+
+
+class AdminAppealItem(BaseModel):
+    """Admin/moderator view of an appeal without exposing user IDs or internal reviewer IDs."""
+    id: str
+    content_id: str
+    content_type: Literal["post", "comment"]
+    content: str
+    content_moderation_status: str
+    ai_prediction: Optional[Dict[str, Any]] = None
+    moderation_recommendation: Optional[str] = None
+    original_decision: Optional[str] = None
+    original_review_action: Optional[str] = None
+    original_reviewer_role: Optional[str] = None
+    original_reviewed_at: Optional[str] = None
+    original_rejection_reason: Optional[str] = None
+    appeal_reason: Optional[str] = None
+    submitted_at: str
+    status: Literal["PENDING", "ACCEPTED", "REJECTED"]
+    resolution_reason: Optional[str] = None
+    resolved_at: Optional[str] = None
+    resolver_role: Optional[str] = None
+    is_legacy_appeal: bool = False
+    moderation_history: List[Dict[str, Any]] = Field(default_factory=list)

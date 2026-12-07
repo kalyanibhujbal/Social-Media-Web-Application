@@ -3,6 +3,7 @@ import { AuthContext } from '../../context/AuthContext';
 import { api } from '../../services/api';
 import { ModerationBadge } from '../moderation/ModerationBadge';
 import { ExplanationModal } from '../moderation/ExplanationModal';
+import { AppealSubmissionModal } from '../moderation/AppealSubmissionModal';
 import { CommentSection } from '../comments/CommentSection';
 import { Avatar } from '../common/Avatar';
 import { getPostActionVisibility, getUserModerationSummary } from '../../utils/moderationDisplay';
@@ -30,11 +31,10 @@ export const PostCard = ({
   const [post, setPost] = useState(initialPost);
   const [showExplanation, setShowExplanation] = useState(false);
   const [showComments, setShowComments] = useState(false);
-  const [appealReason, setAppealReason] = useState('');
   const [appealMsg, setAppealMsg] = useState('');
   const [appealError, setAppealError] = useState('');
   const [appealBusy, setAppealBusy] = useState(false);
-  const [showAppealForm, setShowAppealForm] = useState(false);
+  const [showAppealModal, setShowAppealModal] = useState(false);
   const [liked, setLiked] = useState(Boolean(post.liked_by_me));
   const [likeCount, setLikeCount] = useState(post.like_count || 0);
   const [saved, setSaved] = useState(Boolean(post.saved_by_me));
@@ -82,6 +82,8 @@ export const PostCard = ({
       post.moderation_status !== 'APPROVED'
       || showApprovedStatus
       || post.human_decision
+      || post.appeal_status
+      || post.appeal
     ),
   );
   const showModerationExplanation = (
@@ -115,18 +117,16 @@ export const PostCard = ({
     editPreviewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
-  const submitAppeal = async (event) => {
-    event.preventDefault();
-    if (appealReason.trim().length < 5 || appealBusy) return;
+  const submitAppeal = async (reasonText, idempotencyKey) => {
+    if (appealBusy) return;
     setAppealBusy(true);
     setAppealError('');
     setAppealMsg('');
     try {
-      const updated = await api.appealPost(post.id, appealReason.trim());
+      const updated = await api.appealPost(post.id, reasonText, idempotencyKey);
       setPost(updated);
-      setAppealReason('');
-      setShowAppealForm(false);
-      setAppealMsg('Your appeal has been submitted and is pending human review.');
+      setShowAppealModal(false);
+      setAppealMsg('Your appeal has been submitted. This post stays blocked until reviewed.');
       onPostUpdated?.(updated);
     } catch (error) {
       setAppealError(error.message || 'Your appeal could not be submitted. Please try again.');
@@ -395,26 +395,40 @@ export const PostCard = ({
           }`}
         >
           <div className="human-decision-heading">{ownerModeration.headline}</div>
-          {ownerModeration.status === 'BLOCKED' || ownerModeration.appealPending ? (
-            <>
-              <div className="human-decision-meta">{ownerModeration.detail}</div>
-              {ownerModeration.rejectionReason ? (
-                <div className="rejection-reason-box">
-                  <strong>{ownerModeration.appealPending ? 'Prior rejection reason:' : 'Rejection reason:'}</strong>{' '}
-                  {ownerModeration.rejectionReason}
-                </div>
-              ) : (
-                ownerModeration.status === 'BLOCKED' && (
-                  <div className="rejection-reason-legacy">{ownerModeration.detail}</div>
-                )
-              )}
-            </>
-          ) : (
-            <div className="human-decision-meta">{ownerModeration.detail}</div>
+          {ownerModeration.detail && (
+            <div className={ownerModeration.isLegacyWithoutReason && !ownerModeration.appealPending ? 'rejection-reason-legacy' : 'human-decision-meta'}>
+              {ownerModeration.detail}
+            </div>
+          )}
+          {ownerModeration.originalRejectionReason && (
+            <div className="rejection-reason-box">
+              <strong>
+                {ownerModeration.stateKey === 'REJECTED' ? 'Rejection reason:' : 'Original rejection reason:'}
+              </strong>{' '}
+              {ownerModeration.originalRejectionReason}
+            </div>
+          )}
+          {ownerModeration.appealReason && (
+            <div className="human-decision-meta">
+              <strong>Your appeal reason:</strong> {ownerModeration.appealReason}
+            </div>
+          )}
+          {ownerModeration.appealPending && ownerModeration.isLegacyAppealWithoutReason && (
+            <div className="rejection-reason-legacy">
+              Submitted appeal reason unavailable (recorded before appeal reason persistence).
+            </div>
+          )}
+          {ownerModeration.appealResolutionReason && (
+            <div className="human-decision-meta">
+              <strong>Appeal decision reason:</strong> {ownerModeration.appealResolutionReason}
+            </div>
           )}
           {showModerationExplanation && <p className="human-decision-meta">{explanationText}</p>}
-          {ownerModeration.appealRequestedAt && (
-            <div className="human-decision-meta">Appeal submitted {formatDate(ownerModeration.appealRequestedAt)}</div>
+          {ownerModeration.appealSubmittedAt && (
+            <div className="human-decision-meta">Appeal submitted {formatDate(ownerModeration.appealSubmittedAt)}</div>
+          )}
+          {ownerModeration.appealResolvedAt && (
+            <div className="human-decision-meta">Appeal resolved {formatDate(ownerModeration.appealResolvedAt)}</div>
           )}
           {ownerModeration.reviewedAt && (
             <div className="human-decision-meta">Reviewed {formatDate(ownerModeration.reviewedAt)}</div>
@@ -427,7 +441,15 @@ export const PostCard = ({
             </button>
           )}
           {actionVisibility.showSubmitAppeal && (
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowAppealForm((shown) => !shown)}>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => {
+                setAppealError('');
+                setAppealMsg('');
+                setShowAppealModal(true);
+              }}
+            >
               Submit appeal
             </button>
           )}
@@ -440,14 +462,21 @@ export const PostCard = ({
       </section>}
 
       {appealMsg && <div className="notice-card notice-card-success" role="status"><ShieldCheck size={16} /> {appealMsg}</div>}
-      {appealError && <div className="notice-card notice-card-error" role="alert"><AlertCircle size={16} /> {appealError}</div>}
       {actionError && <div className="notice-card notice-card-error" role="alert"><AlertCircle size={16} /> {actionError}</div>}
       {shareNotice && <div className="notice-card notice-card-success" role="status">{shareNotice}</div>}
-      {showAppealForm && <form onSubmit={submitAppeal} className="appeal-form">
-        <label className="form-label" htmlFor={`appeal-${post.id}`}>Why should a moderator review this post?</label>
-        <textarea id={`appeal-${post.id}`} className="form-textarea" rows="3" maxLength={1000} minLength={5} value={appealReason} onChange={(event) => setAppealReason(event.target.value)} required />
-        <div className="appeal-form-actions"><button type="button" className="btn btn-quiet btn-sm" onClick={() => setShowAppealForm(false)}>Cancel</button><button type="submit" className="btn btn-primary btn-sm" disabled={appealBusy || appealReason.trim().length < 5}>{appealBusy ? 'Sending…' : 'Submit request'}</button></div>
-      </form>}
+      {showAppealModal && (
+        <AppealSubmissionModal
+          item={post}
+          contentType="post"
+          busy={appealBusy}
+          serverError={appealError}
+          onCancel={() => {
+            setShowAppealModal(false);
+            setAppealError('');
+          }}
+          onConfirm={submitAppeal}
+        />
+      )}
 
       <div className="post-actions" aria-label="Post actions">
         <button className={`action-btn ${liked ? 'active' : ''}`} type="button" disabled={!user || actionBusy} title={!user ? 'Sign in to like this post' : undefined} aria-pressed={liked} onClick={toggleLike}><ThumbsUp size={17} /><span>{liked ? 'Liked' : 'Like'}{likeCount > 0 ? ` · ${likeCount}` : ''}</span></button>

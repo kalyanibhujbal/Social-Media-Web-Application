@@ -48,7 +48,11 @@ export const ExplanationModal = ({ post, onClose }) => {
 
   const summary = getUserModerationSummary(post);
   const showHumanDecisionSection = Boolean(
-    post.moderation_status !== 'APPROVED' || post.human_decision || post.rejection_reason,
+    post.moderation_status !== 'APPROVED'
+    || post.human_decision
+    || post.rejection_reason
+    || post.appeal_status
+    || post.appeal,
   );
 
   return (
@@ -77,22 +81,41 @@ export const ExplanationModal = ({ post, onClose }) => {
               {summary.humanActionLabel ? ` · Action: ${summary.humanActionLabel}` : ''}
               {summary.reviewedAt ? ` · Reviewed ${new Date(summary.reviewedAt).toLocaleString()}` : ''}
             </div>
-            {summary.status === 'BLOCKED' || summary.appealPending ? (
-              <>
-                <div className="human-decision-meta">{summary.detail}</div>
-                {summary.rejectionReason ? (
-                  <div className="rejection-reason-box">
-                    <strong>{summary.appealPending ? 'Prior rejection reason:' : 'Rejection reason:'}</strong>{' '}
-                    {summary.rejectionReason}
-                  </div>
-                ) : (
-                  summary.status === 'BLOCKED' && (
-                    <div className="rejection-reason-legacy">{summary.detail}</div>
-                  )
-                )}
-              </>
-            ) : (
-              <div className="human-decision-meta">{summary.detail}</div>
+            {summary.detail && (
+              <div className={summary.isLegacyWithoutReason && !summary.appealPending ? 'rejection-reason-legacy' : 'human-decision-meta'}>
+                {summary.detail}
+              </div>
+            )}
+            {summary.originalRejectionReason && (
+              <div className="rejection-reason-box">
+                <strong>{summary.stateKey === 'REJECTED' ? 'Rejection reason:' : 'Original rejection reason:'}</strong>{' '}
+                {summary.originalRejectionReason}
+              </div>
+            )}
+            {summary.appealReason && (
+              <div className="human-decision-meta">
+                <strong>Your appeal reason:</strong> {summary.appealReason}
+              </div>
+            )}
+            {summary.appealPending && summary.isLegacyAppealWithoutReason && (
+              <div className="rejection-reason-legacy">
+                Submitted appeal reason unavailable (recorded before appeal reason persistence).
+              </div>
+            )}
+            {summary.appealSubmittedAt && (
+              <div className="human-decision-meta">
+                Appeal submitted: {new Date(summary.appealSubmittedAt).toLocaleString()}
+              </div>
+            )}
+            {summary.appealResolutionReason && (
+              <div className="human-decision-meta">
+                <strong>Appeal decision reason:</strong> {summary.appealResolutionReason}
+              </div>
+            )}
+            {summary.appealResolvedAt && (
+              <div className="human-decision-meta">
+                Appeal resolved: {new Date(summary.appealResolvedAt).toLocaleString()}
+              </div>
             )}
           </section>
         )}

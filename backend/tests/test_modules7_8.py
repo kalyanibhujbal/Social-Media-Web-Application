@@ -110,12 +110,16 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
         cls._orig_audit_logs = list(db_manager._collections.get("audit_logs", []))
         cls._orig_consents = list(db_manager._collections.get("consent_records", []))
         cls._orig_privacy_requests = list(db_manager._collections.get("privacy_requests", []))
+        cls._orig_appeals = list(db_manager._collections.get("appeals", []))
+        cls._orig_notifications = list(db_manager._collections.get("notifications", []))
 
     def setUp(self):
         client.cookies.clear()
         db_manager._collections["posts"] = []
         db_manager._collections["moderation_logs"] = []
         db_manager._collections["comments"] = []
+        db_manager._collections["appeals"] = []
+        db_manager._collections["notifications"] = []
         db_manager._collections["users"] = list(self._orig_users)
         db_manager._collections["audit_logs"] = []
         db_manager._collections["consent_records"] = []
@@ -130,6 +134,8 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
         db_manager._collections["audit_logs"] = list(self._orig_audit_logs)
         db_manager._collections["consent_records"] = list(self._orig_consents)
         db_manager._collections["privacy_requests"] = list(self._orig_privacy_requests)
+        db_manager._collections["appeals"] = list(self._orig_appeals)
+        db_manager._collections["notifications"] = list(self._orig_notifications)
 
     def test_unauthorized_user_blocked_from_admin_queue(self):
         user = _seed_user("regular-user-id", "USER")
@@ -397,21 +403,28 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_new_appeal_reopens_a_previously_reviewed_post(self):
+    def test_new_appeal_keeps_blocked_status_and_queues_appeal_for_review(self):
         owner = _seed_user("appeal-owner", "USER", "owner")
+        admin = _seed_user("appeal-admin", "ADMIN", "appealadmin")
         post = _seed_post(owner["id"], "owner", status="BLOCKED")
         post["admin_reviewed"] = True
         token = create_access_token(data={"sub": owner["id"], "role": "USER"})
+        admin_token = create_access_token(data={"sub": admin["id"], "role": "ADMIN"})
         response = client.post(
             f"/api/v1/posts/{post['id']}/appeal",
             headers={"Authorization": f"Bearer {token}"},
-            json={"reason": "Please review this"},
+            json={"reason": "Please review this carefully"},
         )
         dashboard = client.get("/api/v1/dashboard/me", headers={"Authorization": f"Bearer {token}"}).json()
+        appeals_queue = client.get("/api/v1/admin/appeals?status=PENDING", headers={"Authorization": f"Bearer {admin_token}"}).json()
 
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(post["admin_reviewed"])
-        self.assertEqual(dashboard["stats"]["pending_review_posts"], 1)
+        self.assertEqual(response.json()["moderation_status"], "BLOCKED")
+        self.assertEqual(response.json()["appeal_status"], "PENDING")
+        self.assertEqual(dashboard["stats"]["blocked_posts"], 1)
+        self.assertEqual(len(appeals_queue), 1)
+        self.assertEqual(appeals_queue[0]["content_id"], post["id"])
+        self.assertEqual(appeals_queue[0]["appeal_reason"], "Please review this carefully")
 
     def test_public_post_feed_never_exposes_unapproved_statuses(self):
         _seed_user("feed-author", "USER", "author")
@@ -762,7 +775,7 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
         admin_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': admin['id'], 'role': 'ADMIN'})}"}
         owner_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': owner['id'], 'role': 'USER'})}"}
 
-        # Pending initial review or already approved posts cannot be appealed
+        # Pending initial review, approved content, and blank/short reasons are rejected
         self.assertEqual(
             client.post(f"/api/v1/posts/{pending_post['id']}/appeal", headers=owner_headers, json={"reason": "Please check"}).status_code,
             400,
@@ -771,8 +784,11 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
             client.post(f"/api/v1/posts/{approved_post['id']}/appeal", headers=owner_headers, json={"reason": "Please check"}).status_code,
             400,
         )
+        for bad_reason in ["", "   ", "bad", "a  b", "x" * 501]:
+            resp = client.post(f"/api/v1/posts/{rejected_post['id']}/appeal", headers=owner_headers, json={"reason": bad_reason})
+            self.assertIn(resp.status_code, {400, 422})
 
-        # Reject post with mandatory reason, then appeal once
+        # Reject post with mandatory reason, then appeal with Idempotency-Key
         self.assertEqual(
             client.post(
                 f"/api/v1/admin/review/{rejected_post['id']}",
@@ -784,16 +800,28 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
 
         appealed = client.post(
             f"/api/v1/posts/{rejected_post['id']}/appeal",
-            headers=owner_headers,
+            headers={**owner_headers, "Idempotency-Key": "appeal-retry-1"},
             json={"reason": "Context was misread as an insult."},
         )
         self.assertEqual(appealed.status_code, 200)
         appealed_body = appealed.json()
-        self.assertEqual(appealed_body["moderation_status"], "FLAGGED_FOR_REVIEW")
-        self.assertIsNotNone(appealed_body["appeal_requested_at"])
+        self.assertEqual(appealed_body["moderation_status"], "BLOCKED")
+        self.assertEqual(appealed_body["appeal_status"], "PENDING")
+        self.assertEqual(appealed_body["appeal"]["appeal_reason"], "Context was misread as an insult.")
+        self.assertEqual(appealed_body["appeal"]["original_rejection_reason"], "Contains direct insults.")
         self.assertEqual(appealed_body["human_decision"]["decision"], "BLOCKED")
 
-        # Duplicate appeal while already pending returns 409 Conflict
+        # Exact retry with same Idempotency-Key returns same appeal without duplicating records
+        retry_appeal = client.post(
+            f"/api/v1/posts/{rejected_post['id']}/appeal",
+            headers={**owner_headers, "Idempotency-Key": "appeal-retry-1"},
+            json={"reason": "Context was misread as an insult."},
+        )
+        self.assertEqual(retry_appeal.status_code, 200)
+        self.assertEqual(retry_appeal.json()["appeal"]["id"], appealed_body["appeal"]["id"])
+        self.assertEqual(len(db_manager._collections["appeals"]), 1)
+
+        # Duplicate appeal with a different or missing key returns 409 Conflict
         duplicate_appeal = client.post(
             f"/api/v1/posts/{rejected_post['id']}/appeal",
             headers=owner_headers,
@@ -801,17 +829,338 @@ class TestModules7And8DashboardAdmin(unittest.TestCase):
         )
         self.assertEqual(duplicate_appeal.status_code, 409)
 
-        # Admin moderation history and user dashboard expose consistent appeal_requested_at
+        # Pending-appeal item stays excluded from public feed and initial review queue, and cannot bypass via /admin/review
+        public_ids = [row["id"] for row in client.get("/api/v1/posts", headers=owner_headers).json()]
+        self.assertEqual(public_ids, [approved_post["id"]])
+        init_queue = client.get("/api/v1/admin/queue", headers=admin_headers).json()
+        self.assertFalse(any(row["id"] == rejected_post["id"] for row in init_queue))
+        bypass = client.post(
+            f"/api/v1/admin/review/{rejected_post['id']}",
+            headers=admin_headers,
+            json={"action": "APPROVED", "confirm_action": True},
+        )
+        self.assertEqual(bypass.status_code, 409)
+
+        # Admin moderation history and user dashboard reflect consistent pending appeal state
         admin_hist = client.get("/api/v1/admin/moderation-history", headers=admin_headers).json()
         admin_row = next(row for row in admin_hist if row["content_id"] == rejected_post["id"])
-        self.assertIsNotNone(admin_row["appeal_requested_at"])
-        self.assertEqual(admin_row["action_taken"], "FLAGGED_FOR_REVIEW")
+        self.assertEqual(admin_row["appeal_status"], "PENDING")
+        self.assertEqual(admin_row["action_taken"], "BLOCKED")
         self.assertEqual(admin_row["human_review"]["decision"], "BLOCKED")
 
-        user_dash = client.get("/api/v1/dashboard/me", headers=owner_headers).json()
-        user_row = next(row for row in user_dash["moderation_history"] if row["content_id"] == rejected_post["id"])
-        self.assertIsNotNone(user_row["appeal_requested_at"])
-        self.assertEqual(user_row["action_taken"], "FLAGGED_FOR_REVIEW")
+    def test_post_appeal_accept_and_reject_lifecycle_notifications_and_repeat_rules(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        admin = _seed_user("admin-resolve", "ADMIN", "adminres")
+        moderator = _seed_user("mod-resolve", "MODERATOR", "modres")
+        owner = _seed_user("owner-resolve", "USER", "ownerres")
+        other = _seed_user("other-resolve", "USER", "otherres")
+
+        post_accept = _seed_post(owner["id"], owner["username"], status="BLOCKED", label="Offensive")
+        post_accept["admin_reviewed"] = True
+        post_accept["rejection_reason"] = "Initial false positive block."
+        post_accept["human_decision"] = {
+            "decision_id": "dec-accept-1",
+            "decision": "BLOCKED",
+            "review_action": "CONFIRMED_BLOCK",
+            "reviewer_role": "ADMIN",
+            "rejection_reason": "Initial false positive block.",
+            "reviewed_at": "2026-12-07T08:00:00Z",
+        }
+        post_accept["ai_prediction"]["probabilities"] = {"Hate Speech": 0.05, "Offensive": 0.72, "Normal": 0.23}
+
+        post_reject = _seed_post(owner["id"], owner["username"], status="BLOCKED", label="Hate Speech")
+        post_reject["admin_reviewed"] = True
+        post_reject["rejection_reason"] = "Direct hate speech slur."
+        post_reject["human_decision"] = {
+            "decision_id": "dec-reject-1",
+            "decision": "BLOCKED",
+            "review_action": "CONFIRMED_BLOCK",
+            "reviewer_role": "ADMIN",
+            "rejection_reason": "Direct hate speech slur.",
+            "reviewed_at": "2026-12-07T08:01:00Z",
+        }
+
+        admin_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': admin['id'], 'role': 'ADMIN'})}"}
+        mod_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': moderator['id'], 'role': 'MODERATOR'})}"}
+        owner_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': owner['id'], 'role': 'USER'})}"}
+        other_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': other['id'], 'role': 'USER'})}"}
+
+        # Concurrent appeal bursts create only one appeal
+        def _send_burst():
+            return client.post(
+                f"/api/v1/posts/{post_accept['id']}/appeal",
+                headers=owner_headers,
+                json={"reason": "This was a benign quote in discussion."},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            burst_results = list(pool.map(lambda _: _send_burst(), range(2)))
+        self.assertEqual(sorted(r.status_code for r in burst_results), [200, 409])
+
+        # Submit appeal for second post
+        res_b = client.post(
+            f"/api/v1/posts/{post_reject['id']}/appeal",
+            headers=owner_headers,
+            json={"reason": "I disagree with the block."},
+        )
+        self.assertEqual(res_b.status_code, 200)
+
+        # Unauthorized user cannot list or resolve appeals
+        self.assertEqual(client.get("/api/v1/admin/appeals", headers=owner_headers).status_code, 403)
+        appeals_list = client.get("/api/v1/admin/appeals?status=PENDING", headers=mod_headers).json()
+        self.assertEqual(len(appeals_list), 2)
+        for item in appeals_list:
+            self.assertNotIn("user_id", item)
+            self.assertNotIn("resolved_by_id", item)
+
+        appeal_a = next(row for row in appeals_list if row["content_id"] == post_accept["id"])
+        appeal_b = next(row for row in appeals_list if row["content_id"] == post_reject["id"])
+
+        self.assertEqual(
+            client.post(
+                f"/api/v1/admin/appeals/{appeal_a['id']}/resolve",
+                headers=owner_headers,
+                json={"action": "ACCEPT", "confirm_action": True, "decision_reason": "Trying self approve."},
+            ).status_code,
+            403,
+        )
+
+        # Decision reason is mandatory for BOTH ACCEPT and REJECT
+        for bad_action in ("ACCEPT", "REJECT"):
+            self.assertEqual(
+                client.post(
+                    f"/api/v1/admin/appeals/{appeal_a['id']}/resolve",
+                    headers=admin_headers,
+                    json={"action": bad_action, "confirm_action": True, "decision_reason": "  no  "},
+                ).status_code,
+                400,
+            )
+
+        # Accept first appeal by MODERATOR
+        accepted = client.post(
+            f"/api/v1/admin/appeals/{appeal_a['id']}/resolve",
+            headers={**mod_headers, "Idempotency-Key": "resolve-a-1"},
+            json={
+                "action": "ACCEPT",
+                "confirm_action": True,
+                "decision_reason": "Reviewed context confirms educational discussion.",
+            },
+        )
+        self.assertEqual(accepted.status_code, 200)
+        accepted_body = accepted.json()
+        self.assertEqual(accepted_body["status"], "ACCEPTED")
+        self.assertEqual(accepted_body["content_moderation_status"], "APPROVED")
+        self.assertEqual(accepted_body["original_rejection_reason"], "Initial false positive block.")
+        self.assertEqual(accepted_body["resolution_reason"], "Reviewed context confirms educational discussion.")
+        self.assertNotIn("resolved_by_id", accepted_body)
+
+        # Repeated resolution without matching retry key returns 409 Conflict; matching Idempotency-Key returns same result without extra notification
+        self.assertEqual(
+            client.post(
+                f"/api/v1/admin/appeals/{appeal_a['id']}/resolve",
+                headers=admin_headers,
+                json={"action": "REJECT", "confirm_action": True, "decision_reason": "Cannot flip after resolved."},
+            ).status_code,
+            409,
+        )
+        idempotent_retry = client.post(
+            f"/api/v1/admin/appeals/{appeal_a['id']}/resolve",
+            headers={**mod_headers, "Idempotency-Key": "resolve-a-1"},
+            json={
+                "action": "ACCEPT",
+                "confirm_action": True,
+                "decision_reason": "Reviewed context confirms educational discussion.",
+            },
+        )
+        self.assertEqual(idempotent_retry.status_code, 200)
+
+        # Reject second appeal and verify repeated appeal on same blocking decision is denied (409)
+        rejected = client.post(
+            f"/api/v1/admin/appeals/{appeal_b['id']}/resolve",
+            headers=admin_headers,
+            json={
+                "action": "REJECT",
+                "confirm_action": True,
+                "decision_reason": "Slur remains harmful and violates policy.",
+            },
+        )
+        self.assertEqual(rejected.status_code, 200)
+        self.assertEqual(rejected.json()["status"], "REJECTED")
+        self.assertEqual(rejected.json()["content_moderation_status"], "BLOCKED")
+
+        _request_history.clear()
+        reappeal_same_decision = client.post(
+            f"/api/v1/posts/{post_reject['id']}/appeal",
+            headers=owner_headers,
+            json={"reason": "Second attempt on same rejection."},
+        )
+        self.assertEqual(reappeal_same_decision.status_code, 409)
+
+        # Public feed includes accepted post cleanly WITHOUT leaking owner's private appeal/rejection details
+        public_feed = client.get("/api/v1/posts", headers=other_headers).json()
+        self.assertEqual([row["id"] for row in public_feed], [post_accept["id"]])
+        self.assertIsNone(public_feed[0]["appeal"])
+        self.assertIsNone(public_feed[0]["appeal_status"])
+        self.assertIsNone(public_feed[0]["rejection_reason"])
+        self.assertIsNone(public_feed[0]["human_decision"])
+
+        # Original AI prediction & history remain preserved on owner dashboard
+        owner_dash = client.get("/api/v1/dashboard/me", headers=owner_headers).json()
+        by_id = {row["id"]: row for row in owner_dash["posts"]}
+        self.assertEqual(by_id[post_accept["id"]]["ai_prediction"]["probabilities"]["Offensive"], 0.72)
+        self.assertEqual(by_id[post_accept["id"]]["rejection_reason"], "Initial false positive block.")
+        self.assertEqual(by_id[post_accept["id"]]["appeal"]["status"], "ACCEPTED")
+        self.assertEqual(by_id[post_reject["id"]]["appeal"]["status"], "REJECTED")
+        self.assertEqual(by_id[post_reject["id"]]["appeal"]["resolution_reason"], "Slur remains harmful and violates policy.")
+
+        # Owner receives private notifications with decision_reason (no duplicates on retry; non-owner sees 0)
+        owner_notifs = client.get("/api/v1/notifications", headers=owner_headers).json()["notifications"]
+        appeal_notifs = [n for n in owner_notifs if n["kind"] in {"APPEAL_ACCEPTED", "APPEAL_REJECTED"}]
+        self.assertEqual(len(appeal_notifs), 2)
+        self.assertEqual(
+            {n["decision_reason"] for n in appeal_notifs},
+            {"Reviewed context confirms educational discussion.", "Slur remains harmful and violates policy."},
+        )
+        self.assertEqual(client.get("/api/v1/notifications", headers=other_headers).json()["notifications"], [])
+
+        # Audit logs recorded without exposing private appeal/decision text or reviewer IDs in details
+        appeal_audits = [l for l in db_manager._collections["audit_logs"] if l["event_type"] in {"ADMIN_APPEAL_ACCEPTED", "ADMIN_APPEAL_REJECTED"}]
+        self.assertEqual(len(appeal_audits), 2)
+        for a in appeal_audits:
+            self.assertNotIn("Reviewed context", a["details"])
+            self.assertNotIn("Slur remains", a["details"])
+
+        # Editing the rejected post clears appeal state and allows appealing a new blocking decision (no lifetime ban)
+        _request_history.clear()
+        edited = client.put(
+            f"/api/v1/posts/{post_reject['id']}",
+            headers=owner_headers,
+            data={"caption": "Clean edited content replacing the harmful post."},
+        )
+        self.assertEqual(edited.status_code, 200)
+        self.assertIsNone(edited.json()["appeal"])
+        self.assertIsNone(edited.json()["appeal_status"])
+
+        reblocked = client.post(
+            f"/api/v1/admin/review/{post_reject['id']}",
+            headers=admin_headers,
+            json={"action": "BLOCKED", "confirm_action": True, "rejection_reason": "New separate policy block."},
+        )
+        self.assertEqual(reblocked.status_code, 200)
+        reappeal_new_decision = client.post(
+            f"/api/v1/posts/{post_reject['id']}/appeal",
+            headers=owner_headers,
+            json={"reason": "Appealing the newly issued decision cleanly."},
+        )
+        self.assertEqual(reappeal_new_decision.status_code, 200)
+
+    def test_comment_appeal_lifecycle_visibility_and_legacy_appeal_compatibility(self):
+        admin = _seed_user("admin-comment-app", "ADMIN", "adminc")
+        owner = _seed_user("owner-comment-app", "USER", "ownerc")
+        other = _seed_user("other-comment-app", "USER", "otherc")
+
+        parent_post = _seed_post(other["id"], other["username"], status="APPROVED", label="Normal")
+        blocked_comment = _seed_comment(owner["id"], owner["username"], status="BLOCKED", label="Offensive")
+        blocked_comment["post_id"] = parent_post["id"]
+        blocked_comment["admin_reviewed"] = True
+        blocked_comment["rejection_reason"] = "Comment judged rude."
+        blocked_comment["human_decision"] = {
+            "decision_id": "comment-block-1",
+            "decision": "BLOCKED",
+            "review_action": "CONFIRMED_BLOCK",
+            "reviewer_role": "ADMIN",
+            "rejection_reason": "Comment judged rude.",
+            "reviewed_at": "2026-12-07T08:00:00Z",
+        }
+
+        admin_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': admin['id'], 'role': 'ADMIN'})}"}
+        owner_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': owner['id'], 'role': 'USER'})}"}
+        other_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': other['id'], 'role': 'USER'})}"}
+
+        # Comment appeal rejected if unauthorized
+        self.assertEqual(
+            client.post(f"/api/v1/comments/{blocked_comment['id']}/appeal", headers=other_headers, json={"reason": "Not mine"}).status_code,
+            403,
+        )
+
+        # Submit valid comment appeal -> stays BLOCKED & hidden from public post comments/count
+        submitted = client.post(
+            f"/api/v1/comments/{blocked_comment['id']}/appeal",
+            headers=owner_headers,
+            json={"reason": "Friendly idiom misunderstood."},
+        )
+        self.assertEqual(submitted.status_code, 200)
+        self.assertEqual(submitted.json()["moderation_status"], "BLOCKED")
+        self.assertEqual(submitted.json()["appeal_status"], "PENDING")
+        self.assertEqual(client.get(f"/api/v1/comments/post/{parent_post['id']}", headers=other_headers).json(), [])
+
+        # Accept comment appeal -> becomes visible ONLY while parent post is APPROVED/viewable (and non-owner sees no appeal data)
+        appeal_row = client.get("/api/v1/admin/appeals?status=PENDING&content_type=comment", headers=admin_headers).json()[0]
+        accepted = client.post(
+            f"/api/v1/admin/appeals/{appeal_row['id']}/resolve",
+            headers=admin_headers,
+            json={"action": "ACCEPT", "confirm_action": True, "decision_reason": "Harmless idiom confirmed."},
+        )
+        self.assertEqual(accepted.status_code, 200)
+
+        public_comments = client.get(f"/api/v1/comments/post/{parent_post['id']}", headers=other_headers).json()
+        self.assertEqual(len(public_comments), 1)
+        self.assertIsNone(public_comments[0]["appeal"])
+        self.assertIsNone(public_comments[0]["rejection_reason"])
+
+        # If parent post becomes unapproved (BLOCKED), accepted comment is NOT publicly visible
+        parent_post["moderation_status"] = "BLOCKED"
+        self.assertEqual(
+            client.get(f"/api/v1/comments/post/{parent_post['id']}", headers=other_headers).status_code,
+            404,
+        )
+
+        # Legacy appealed post compatibility (FLAGGED_FOR_REVIEW with prior BLOCKED decision & no appeals record)
+        legacy_post = {
+            "id": "legacy-appealed-post-3a2",
+            "content": "Legacy appealed content missing appeal_reason",
+            "content_type": "POST",
+            "author_id": owner["id"],
+            "author_username": owner["username"],
+            "created_at": "2026-12-07T07:54:00Z",
+            "updated_at": "2026-12-07T07:59:00Z",
+            "ai_prediction": {"label": "Offensive", "predicted_class": "Offensive", "confidence": 0.85, "is_low_confidence": False},
+            "moderation_status": "FLAGGED_FOR_REVIEW",
+            "moderation_explanation": "Rejected by moderator: legacy block reason",
+            "rejection_reason": "legacy block reason",
+            "appeal_requested_at": "2026-12-07T07:59:58Z",
+            "admin_reviewed": False,
+            "human_decision": {
+                "decision": "BLOCKED",
+                "review_action": "CONFIRMED_BLOCK",
+                "reviewer_role": "ADMIN",
+                "rejection_reason": "legacy block reason",
+                "reviewed_at": "2026-12-07T07:57:53Z",
+            },
+        }
+        db_manager._collections["posts"].append(legacy_post)
+
+        # Legacy appealed post does not leak to public feed, cannot bypass via /admin/review, and appears in Admin Appeals queue
+        self.assertEqual(client.get("/api/v1/posts", headers=other_headers).json(), [])
+        self.assertEqual(
+            client.post(f"/api/v1/admin/review/{legacy_post['id']}", headers=admin_headers, json={"action": "APPROVED", "confirm_action": True}).status_code,
+            409,
+        )
+        legacy_queue = client.get("/api/v1/admin/appeals?status=PENDING&content_type=post", headers=admin_headers).json()
+        legacy_entry = next(r for r in legacy_queue if r["content_id"] == legacy_post["id"])
+        self.assertTrue(legacy_entry["is_legacy_appeal"])
+        self.assertIsNone(legacy_entry["appeal_reason"])
+        self.assertEqual(legacy_entry["original_rejection_reason"], "legacy block reason")
+
+        resolved_legacy = client.post(
+            f"/api/v1/admin/appeals/{legacy_entry['id']}/resolve",
+            headers=admin_headers,
+            json={"action": "REJECT", "confirm_action": True, "decision_reason": "Legacy block upheld on review."},
+        )
+        self.assertEqual(resolved_legacy.status_code, 200)
+        self.assertEqual(resolved_legacy.json()["status"], "REJECTED")
+        self.assertEqual(resolved_legacy.json()["content_moderation_status"], "BLOCKED")
 
 
 if __name__ == "__main__":

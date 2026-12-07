@@ -36,6 +36,8 @@ export const ModerationHistoryTable = ({ history }) => {
             const summary = getUserModerationSummary({
               moderation_status: entry.action_taken,
               appeal_requested_at: entry.appeal_requested_at,
+              appeal_status: entry.appeal_status,
+              appeal_resolution: entry.appeal_resolution,
               human_review: entry.human_review,
             });
             const hasHumanReview = Boolean(entry.human_review?.reviewed || entry.human_review?.reviewed_at);
@@ -53,26 +55,37 @@ export const ModerationHistoryTable = ({ history }) => {
                     {entry.action_taken}
                   </span>
                 </td>
-                <td style={{ maxWidth: '280px' }}>
+                <td style={{ maxWidth: '300px' }}>
                   {hasHumanReview ? (
                     <>
                       <div className="human-decision-heading" style={{ fontSize: '0.8rem' }}>
                         {summary.appealPending
                           ? `Prior: ${formatHumanDecisionAction(entry.human_review)} · Appeal pending`
-                          : formatHumanDecisionAction(entry.human_review)}
+                          : summary.appealResolutionReason || entry.appeal_status === 'ACCEPTED' || entry.appeal_status === 'REJECTED'
+                            ? summary.statusLabel
+                            : formatHumanDecisionAction(entry.human_review)}
                       </div>
-                      {(summary.status === 'BLOCKED' || summary.appealPending) && (
-                        summary.rejectionReason ? (
-                          <div className="table-reason-text">{summary.rejectionReason}</div>
-                        ) : (
-                          summary.status === 'BLOCKED' && (
-                            <div className="table-reason-legacy">{summary.detail}</div>
-                          )
-                        )
+                      {summary.originalRejectionReason && (
+                        <div className="table-reason-text">
+                          <strong>Initial reason:</strong> {summary.originalRejectionReason}
+                        </div>
+                      )}
+                      {summary.isLegacyWithoutReason && summary.status === 'BLOCKED' && (
+                        <div className="table-reason-legacy">{summary.detail}</div>
+                      )}
+                      {summary.appealResolutionReason && (
+                        <div className="table-reason-text">
+                          <strong>Appeal decision:</strong> {summary.appealResolutionReason}
+                        </div>
                       )}
                       {entry.human_review?.reviewed_at && (
                         <div className="admin-time-cell">
-                          {new Date(entry.human_review.reviewed_at).toLocaleString()}
+                          Reviewed {new Date(entry.human_review.reviewed_at).toLocaleString()}
+                        </div>
+                      )}
+                      {summary.appealResolvedAt && (
+                        <div className="admin-time-cell">
+                          Appeal resolved {new Date(summary.appealResolvedAt).toLocaleString()}
                         </div>
                       )}
                     </>

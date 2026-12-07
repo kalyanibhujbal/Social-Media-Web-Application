@@ -246,6 +246,8 @@ async def get_public_user_posts(
             "human_decision": None,
             "admin_reviewed": None,
             "appeal_requested_at": None,
+            "appeal_status": None,
+            "appeal": None,
             "moderation_explanation": None,
         }),
     }) for row in rows]
@@ -985,6 +987,8 @@ async def global_search(request: Request, q: str = Query(..., min_length=2, max_
                 "human_decision": None,
                 "admin_reviewed": None,
                 "appeal_requested_at": None,
+                "appeal_status": None,
+                "appeal": None,
                 "moderation_explanation": None,
             }),
         }) for post in posts],

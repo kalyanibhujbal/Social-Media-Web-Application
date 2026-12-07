@@ -6,7 +6,7 @@ from app.core.database import db_manager
 
 
 NOTIFICATION_SECTIONS = {
-    "home": {"NETWORK_POST", "POST_LIKE", "COMMENT", "COMMENT_LIKE", "MODERATION_RESULT"},
+    "home": {"NETWORK_POST", "POST_LIKE", "COMMENT", "COMMENT_LIKE", "MODERATION_RESULT", "APPEAL_ACCEPTED", "APPEAL_REJECTED"},
     "network": {
         "CONNECTION_REQUEST",
         "CONNECTION_ACCEPTED",
@@ -51,6 +51,9 @@ async def create_notification(
     resource_id: Optional[str] = None,
     deduplicate: bool = False,
     section: Optional[str] = None,
+    appeal_id: Optional[str] = None,
+    appeal_status: Optional[str] = None,
+    decision_reason: Optional[str] = None,
 ) -> Optional[dict]:
     """Store a minimal notification without copying private content into it."""
     if not recipient_id or recipient_id == actor_id:
@@ -64,13 +67,21 @@ async def create_notification(
         "actor_username": actor_username,
         "resource_type": resource_type,
         "resource_id": resource_id,
+        "appeal_id": appeal_id,
+        "appeal_status": appeal_status,
+        "decision_reason": decision_reason,
         "is_read": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     if db_manager.use_mongo and db_manager.db is not None:
         if deduplicate:
+            dedup_filter = (
+                {"recipient_id": recipient_id, "kind": kind, "appeal_id": appeal_id}
+                if appeal_id
+                else {"recipient_id": recipient_id, "kind": kind, "resource_id": resource_id}
+            )
             result = await db_manager.db["notifications"].update_one(
-                {"recipient_id": recipient_id, "kind": kind, "resource_id": resource_id},
+                dedup_filter,
                 {"$setOnInsert": row},
                 upsert=True,
             )
@@ -80,7 +91,10 @@ async def create_notification(
         if deduplicate and any(
             item.get("recipient_id") == recipient_id
             and item.get("kind") == kind
-            and item.get("resource_id") == resource_id
+            and (
+                (appeal_id and item.get("appeal_id") == appeal_id)
+                or (not appeal_id and item.get("resource_id") == resource_id)
+            )
             for item in db_manager._collections["notifications"]
         ):
             return None

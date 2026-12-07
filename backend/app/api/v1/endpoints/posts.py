@@ -20,6 +20,7 @@ from app.services.moderation_engine import moderation_engine
 from app.services.audit_logger import audit_logger
 from app.core.database import db_manager
 from app.middleware.rate_limit import rate_limit_check
+from app.services.appeal_service import submit_content_appeal
 from app.services.notifications import create_notification, content_notification_section
 from app.services.social_access import can_view_post, visible_author_ids
 from app.services.media_storage import (
@@ -419,6 +420,8 @@ async def _post_responses(posts: list[dict], current_user: dict | None) -> list[
             payload["human_decision"] = None
             payload["admin_reviewed"] = None
             payload["appeal_requested_at"] = None
+            payload["appeal_status"] = None
+            payload["appeal"] = None
             payload["moderation_explanation"] = None
         responses.append(PostResponse(**payload))
     return responses
@@ -708,6 +711,9 @@ async def update_article(
             "human_decision": None,
             "admin_reviewed": False,
             "appeal_requested_at": None,
+            "appeal_status": None,
+            "active_appeal_id": None,
+            "appeal": None,
             "ai_prediction": moderation["ai_prediction"],
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -855,6 +861,9 @@ async def update_post(
             "human_decision": None,
             "admin_reviewed": False,
             "appeal_requested_at": None,
+            "appeal_status": None,
+            "active_appeal_id": None,
+            "appeal": None,
             "ai_prediction": moderation["ai_prediction"],
             "updated_at": now,
             "edited_at": now,
@@ -955,6 +964,7 @@ async def delete_post(
         await db_manager.db["post_likes"].delete_many({"post_id": post_id})
         await db_manager.db["saved_posts"].delete_many({"post_id": post_id})
         await db_manager.db["notifications"].delete_many({"resource_id": {"$in": [post_id, *comment_ids]}})
+        await db_manager.db["appeals"].delete_many({"content_id": {"$in": [post_id, *comment_ids]}})
         await db_manager.db["moderation_logs"].delete_many({"content_id": post_id})
         await db_manager.db["posts"].delete_one({"id": post_id, "author_id": current_user["id"]})
     else:
@@ -977,6 +987,10 @@ async def delete_post(
         ]
         db_manager._collections["moderation_logs"] = [
             row for row in db_manager._collections.get("moderation_logs", [])
+            if row.get("content_id") not in {post_id, *comment_ids}
+        ]
+        db_manager._collections["appeals"] = [
+            row for row in db_manager._collections.get("appeals", [])
             if row.get("content_id") not in {post_id, *comment_ids}
         ]
         db_manager._collections["notifications"] = [
@@ -1075,6 +1089,8 @@ async def get_saved_posts(current_user: dict = Depends(get_current_user)):
             "human_decision": None,
             "admin_reviewed": None,
             "appeal_requested_at": None,
+            "appeal_status": None,
+            "appeal": None,
             "moderation_explanation": None,
         }),
     }) for p in posts]
@@ -1185,73 +1201,17 @@ async def appeal_moderation_decision(
     post_id: str,
     appeal: AppealRequest,
     request: Request,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
-    """False Positive Handling: User requests review of moderation decision."""
+    """False Positive Handling: User requests appeal review of a blocked post."""
     client_ip = request.client.host if request.client else "unknown"
     rate_limit_check(client_ip, max_requests=10, window_seconds=60)
-    post = None
-    if db_manager.use_mongo and db_manager.db is not None:
-        post = await db_manager.db["posts"].find_one({"id": post_id})
-    else:
-        post = next((p for p in db_manager._collections["posts"] if p["id"] == post_id), None)
-
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
-
-    if post.get("author_id") != current_user["id"]:
-        raise HTTPException(status_code=403, detail="You can only appeal moderation on your own posts.")
-
-    current_status = post.get("moderation_status")
-    if current_status != "BLOCKED":
-        if current_status == "APPROVED":
-            raise HTTPException(status_code=400, detail="Approved posts do not require an appeal.")
-        prior_decision = (post.get("human_decision") or {}).get("decision") if isinstance(post.get("human_decision"), dict) else None
-        if current_status == "FLAGGED_FOR_REVIEW" and (post.get("appeal_requested_at") or prior_decision == "BLOCKED"):
-            raise HTTPException(status_code=409, detail="An appeal for this post is already pending human review.")
-        raise HTTPException(status_code=400, detail="This post is already pending initial human review.")
-
-    now_iso = datetime.now(timezone.utc).isoformat()
-    if db_manager.use_mongo and db_manager.db is not None:
-        await db_manager.db["posts"].update_one(
-            {"id": post_id},
-            {"$set": {
-                "moderation_status": "FLAGGED_FOR_REVIEW",
-                "admin_reviewed": False,
-                "appeal_requested_at": now_iso,
-                "updated_at": now_iso,
-            }}
-        )
-    post["moderation_status"] = "FLAGGED_FOR_REVIEW"
-    post["admin_reviewed"] = False
-    post["appeal_requested_at"] = now_iso
-    post["updated_at"] = now_iso
-
-    if db_manager.use_mongo and db_manager.db is not None:
-        await db_manager.db["moderation_logs"].update_one(
-            {"$or": [{"post_id": post_id}, {"content_id": post_id}]},
-            {"$set": {
-                "action_taken": "FLAGGED_FOR_REVIEW",
-                "recommendation": "Manual Review",
-                "appeal_requested_at": post["updated_at"],
-            }},
-        )
-    else:
-        for log in db_manager._collections.get("moderation_logs", []):
-            if log.get("post_id") == post_id or log.get("content_id") == post_id:
-                log.update({
-                    "action_taken": "FLAGGED_FOR_REVIEW",
-                    "recommendation": "Manual Review",
-                    "appeal_requested_at": post["updated_at"],
-                })
-                break
-
-    await audit_logger.log_event(
-        actor_id=current_user["id"],
-        actor_role=current_user["role"],
-        event_type="USER_MODERATION_APPEAL",
-        resource_id=post_id,
-        details="User requested a moderation review."
+    updated_post = await submit_content_appeal(
+        "post",
+        post_id,
+        current_user,
+        appeal.reason,
+        raw_idempotency_key=idempotency_key,
     )
-
-    return PostResponse(**post)
+    return PostResponse(**updated_post)

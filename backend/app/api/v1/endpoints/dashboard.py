@@ -119,6 +119,17 @@ async def get_user_dashboard(
             action_taken=log.get("action_taken", "UNKNOWN"),
             timestamp=log.get("timestamp", ""),
             appeal_requested_at=log.get("appeal_requested_at"),
+            appeal_status=log.get("appeal_status"),
+            appeal_resolution=(
+                {
+                    "appeal_id": log["appeal_resolution"].get("appeal_id"),
+                    "decision": log["appeal_resolution"].get("decision"),
+                    "resolution_reason": log["appeal_resolution"].get("resolution_reason"),
+                    "resolved_at": log["appeal_resolution"].get("resolved_at"),
+                    "reviewer_role": log["appeal_resolution"].get("reviewer_role"),
+                }
+                if isinstance(log.get("appeal_resolution"), dict) else None
+            ),
             human_review=(
                 {
                     "reviewer_role": log["human_review"].get("reviewer_role"),

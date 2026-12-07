@@ -8,10 +8,12 @@ import { ConfidenceDistribution } from '../components/admin/ConfidenceDistributi
 import { UserManagementTable } from '../components/admin/UserManagementTable';
 import { AdminModerationHistory } from '../components/admin/AdminModerationHistory';
 import { PrivacyRequestQueue } from '../components/admin/PrivacyRequestQueue';
+import { AppealsQueuePanel } from '../components/admin/AppealsQueuePanel';
 
 export const AdminDashboard = () => {
   const { user } = useContext(AuthContext);
   const [queue, setQueue] = useState([]);
+  const [appeals, setAppeals] = useState([]);
   const [logs, setLogs] = useState([]);
   const [analytics, setAnalytics] = useState(null);
   const [modHistory, setModHistory] = useState([]);
@@ -30,13 +32,19 @@ export const AdminDashboard = () => {
     setLoadError('');
     try {
       if (user?.role === 'MODERATOR') {
-        const [qData, hData] = await Promise.all([api.getReviewQueue(), api.getModerationHistory()]);
+        const [qData, aData, hData] = await Promise.all([
+          api.getReviewQueue(),
+          api.getAdminAppeals('ALL'),
+          api.getModerationHistory(),
+        ]);
         setQueue(qData);
+        setAppeals(aData);
         setModHistory(hData);
         return;
       }
-      const [qData, lData, aData, hData, uData, pData] = await Promise.all([
+      const [qData, appealsData, lData, aData, hData, uData, pData] = await Promise.all([
         api.getReviewQueue(),
+        api.getAdminAppeals('ALL'),
         api.getAuditLogs(),
         api.getAnalytics(),
         api.getModerationHistory(),
@@ -44,6 +52,7 @@ export const AdminDashboard = () => {
         api.getAdminPrivacyRequests(),
       ]);
       setQueue(qData);
+      setAppeals(appealsData);
       setLogs(lData);
       setAnalytics(aData);
       setModHistory(hData);
@@ -93,10 +102,12 @@ export const AdminDashboard = () => {
   }
 
   const noData = analytics && analytics.total_posts === 0 && analytics.total_comments === 0;
+  const pendingAppealsCount = appeals.filter((item) => item.status === 'PENDING').length;
 
   const tabs = [
     ['overview', 'Overview'],
     ['review', 'Content review'],
+    ['appeals', pendingAppealsCount > 0 ? `Appeals (${pendingAppealsCount})` : 'Appeals'],
     ['history', 'Moderation history'],
     ['users', 'Users'],
     ['privacy-requests', 'Privacy requests'],
@@ -119,7 +130,7 @@ export const AdminDashboard = () => {
       </header>
 
       <nav aria-label="Moderation sections" className="admin-tabs">
-        {tabs.filter(([id]) => isAdmin || id === 'review' || id === 'history').map(([id, label]) => (
+        {tabs.filter(([id]) => isAdmin || id === 'review' || id === 'appeals' || id === 'history').map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -153,6 +164,10 @@ export const AdminDashboard = () => {
 
       {!loading && (!isAdmin && activeTab === 'overview' || activeTab === 'review') && (
         <ReviewQueueTable queue={queue} onReviewed={loadAdminData} />
+      )}
+
+      {!loading && activeTab === 'appeals' && (
+        <AppealsQueuePanel appeals={appeals} onResolved={loadAdminData} />
       )}
 
       {!loading && (!isAdmin && activeTab === 'overview' || activeTab === 'history') && (

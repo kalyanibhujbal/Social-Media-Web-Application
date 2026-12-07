@@ -69,8 +69,12 @@ export const formatHumanDecisionAction = (humanRecord) => {
 export const getUserModerationSummary = (item) => {
   const status = item?.moderation_status || 'APPROVED';
   const humanRecord = item?.human_decision || item?.human_review || null;
+  const appeal = item?.appeal || null;
+  const appealResolution = item?.appeal_resolution || null;
+  const appealStatus = item?.appeal_status || appeal?.status || appealResolution?.decision || null;
   const storedReason = (
-    item?.rejection_reason
+    appeal?.original_rejection_reason
+    || item?.rejection_reason
     || humanRecord?.rejection_reason
     || ''
   ).trim();
@@ -78,38 +82,135 @@ export const getUserModerationSummary = (item) => {
   const safeExplanation = rawExplanation && !isStalePendingExplanation(rawExplanation)
     ? rawExplanation
     : '';
-  const appealPending = status === 'FLAGGED_FOR_REVIEW' && Boolean(
+  const appealReason = (appeal?.appeal_reason || '').trim() || null;
+  const appealSubmittedAt = appeal?.submitted_at || item?.appeal_requested_at || null;
+  const appealResolutionReason = (
+    appeal?.resolution_reason
+    || appealResolution?.resolution_reason
+    || ''
+  ).trim() || null;
+  const appealResolvedAt = appeal?.resolved_at || appealResolution?.resolved_at || null;
+  const legacyAppealed = status === 'FLAGGED_FOR_REVIEW' && !appealStatus && Boolean(
     item?.appeal_requested_at
     || humanRecord?.decision === 'BLOCKED',
   );
+  const appealPending = appealStatus === 'PENDING' || legacyAppealed;
+
+  if (appealPending) {
+    return {
+      stateKey: 'APPEAL_PENDING',
+      status,
+      appealStatus: 'PENDING',
+      appealPending: true,
+      canSubmitAppeal: false,
+      statusLabel: 'Appeal pending human review',
+      headline: 'Appeal pending human review',
+      rejectionReason: storedReason || null,
+      originalRejectionReason: storedReason || null,
+      appealReason,
+      appealSubmittedAt,
+      appealResolutionReason: null,
+      appealResolvedAt: null,
+      isLegacyWithoutReason: !storedReason,
+      isLegacyAppealWithoutReason: !appealReason,
+      detail: 'Content remains blocked and unpublished while a moderator reviews your appeal.',
+      reviewedAt: humanRecord?.reviewed_at || null,
+      appealRequestedAt: appealSubmittedAt,
+      humanActionLabel: humanRecord ? `Prior decision: ${formatHumanDecisionAction(humanRecord)}` : 'Appeal pending',
+    };
+  }
+
+  if (status === 'APPROVED' && appealStatus === 'ACCEPTED') {
+    return {
+      stateKey: 'APPEAL_ACCEPTED',
+      status: 'APPROVED',
+      appealStatus: 'ACCEPTED',
+      appealPending: false,
+      canSubmitAppeal: false,
+      statusLabel: 'Appeal accepted and published',
+      headline: 'Appeal accepted — published',
+      rejectionReason: storedReason || null,
+      originalRejectionReason: storedReason || null,
+      appealReason,
+      appealSubmittedAt,
+      appealResolutionReason,
+      appealResolvedAt,
+      isLegacyWithoutReason: false,
+      isLegacyAppealWithoutReason: !appealReason,
+      detail: 'A moderator accepted your appeal and published this content.',
+      reviewedAt: humanRecord?.reviewed_at || null,
+      appealRequestedAt: appealSubmittedAt,
+      humanActionLabel: 'Appeal accepted & published',
+    };
+  }
+
+  if (status === 'BLOCKED' && appealStatus === 'REJECTED') {
+    return {
+      stateKey: 'APPEAL_REJECTED',
+      status: 'BLOCKED',
+      appealStatus: 'REJECTED',
+      appealPending: false,
+      canSubmitAppeal: false,
+      statusLabel: 'Appeal rejected — unpublished',
+      headline: 'Appeal rejected — content remains unpublished',
+      rejectionReason: storedReason || null,
+      originalRejectionReason: storedReason || null,
+      appealReason,
+      appealSubmittedAt,
+      appealResolutionReason,
+      appealResolvedAt,
+      isLegacyWithoutReason: !storedReason,
+      isLegacyAppealWithoutReason: !appealReason,
+      detail: 'Your appeal was reviewed and rejected. This moderation decision cannot be appealed again.',
+      reviewedAt: humanRecord?.reviewed_at || null,
+      appealRequestedAt: appealSubmittedAt,
+      humanActionLabel: 'Appeal rejected',
+    };
+  }
 
   if (status === 'BLOCKED') {
     if (storedReason) {
       return {
+        stateKey: 'REJECTED',
         status,
+        appealStatus: null,
         appealPending: false,
         canSubmitAppeal: true,
         statusLabel: 'Rejected and not published',
         headline: 'Rejected by human moderation (not published)',
         rejectionReason: storedReason,
+        originalRejectionReason: storedReason,
+        appealReason: null,
+        appealSubmittedAt: null,
+        appealResolutionReason: null,
+        appealResolvedAt: null,
         isLegacyWithoutReason: false,
-        detail: `Rejection reason: ${storedReason}`,
+        isLegacyAppealWithoutReason: false,
+        detail: '',
         reviewedAt: humanRecord?.reviewed_at || null,
-        appealRequestedAt: item?.appeal_requested_at || null,
+        appealRequestedAt: null,
         humanActionLabel: formatHumanDecisionAction(humanRecord || { decision: 'BLOCKED' }),
       };
     }
     return {
+      stateKey: 'REJECTED',
       status,
+      appealStatus: null,
       appealPending: false,
       canSubmitAppeal: true,
       statusLabel: 'Rejected and not published',
       headline: 'Rejected by moderation (not published)',
       rejectionReason: null,
+      originalRejectionReason: null,
+      appealReason: null,
+      appealSubmittedAt: null,
+      appealResolutionReason: null,
+      appealResolvedAt: null,
       isLegacyWithoutReason: true,
+      isLegacyAppealWithoutReason: false,
       detail: 'No rejection reason was recorded for this earlier moderation decision.',
       reviewedAt: humanRecord?.reviewed_at || null,
-      appealRequestedAt: item?.appeal_requested_at || null,
+      appealRequestedAt: null,
       humanActionLabel: formatHumanDecisionAction(humanRecord || { decision: 'BLOCKED' }),
     };
   }
@@ -117,49 +218,49 @@ export const getUserModerationSummary = (item) => {
   if (status === 'APPROVED') {
     const humanApproved = humanRecord?.decision === 'APPROVED' || item?.admin_reviewed === true;
     return {
+      stateKey: 'APPROVED',
       status,
+      appealStatus: null,
       appealPending: false,
       canSubmitAppeal: false,
       statusLabel: humanApproved ? 'Approved by moderator and published' : 'Published',
       headline: humanApproved ? 'Approved by human moderation and published' : 'Published',
       rejectionReason: null,
+      originalRejectionReason: null,
+      appealReason: null,
+      appealSubmittedAt: null,
+      appealResolutionReason: null,
+      appealResolvedAt: null,
       isLegacyWithoutReason: false,
+      isLegacyAppealWithoutReason: false,
       detail: safeExplanation || (
         humanApproved
           ? 'Approved by a human moderator and visible to readers.'
           : 'Published.'
       ),
       reviewedAt: humanRecord?.reviewed_at || null,
-      appealRequestedAt: item?.appeal_requested_at || null,
+      appealRequestedAt: null,
       humanActionLabel: humanRecord ? formatHumanDecisionAction(humanRecord) : null,
     };
   }
 
-  if (appealPending) {
-    return {
-      status: 'FLAGGED_FOR_REVIEW',
-      appealPending: true,
-      canSubmitAppeal: false,
-      statusLabel: 'Appeal pending human review',
-      headline: 'Appeal pending human review',
-      rejectionReason: storedReason || null,
-      isLegacyWithoutReason: !storedReason,
-      detail: 'Your appeal has been submitted and is waiting for a human moderator decision.',
-      reviewedAt: humanRecord?.reviewed_at || null,
-      appealRequestedAt: item?.appeal_requested_at || null,
-      humanActionLabel: humanRecord ? `Prior decision: ${formatHumanDecisionAction(humanRecord)}` : 'Appeal pending',
-    };
-  }
-
   return {
+    stateKey: 'PENDING_REVIEW',
     status: 'FLAGGED_FOR_REVIEW',
+    appealStatus: null,
     appealPending: false,
     canSubmitAppeal: false,
     statusLabel: 'Pending initial human review',
     headline: 'Pending initial human review',
     rejectionReason: null,
+    originalRejectionReason: null,
+    appealReason: null,
+    appealSubmittedAt: null,
+    appealResolutionReason: null,
+    appealResolvedAt: null,
     isLegacyWithoutReason: false,
-    detail: 'This content is pending human review and is not published to public feeds yet.',
+    isLegacyAppealWithoutReason: false,
+    detail: 'This content is pending initial human review and is not published to public feeds yet.',
     reviewedAt: humanRecord?.reviewed_at || null,
     appealRequestedAt: null,
     humanActionLabel: humanRecord ? formatHumanDecisionAction(humanRecord) : 'Awaiting moderator decision',
@@ -177,13 +278,15 @@ export const getPostActionVisibility = (post, { isOwner = false, hasExplanationD
   const summary = getUserModerationSummary(post);
   const showReviewDetails = Boolean(
     hasExplanationDetails
-    || summary.status !== 'APPROVED'
+    || summary.stateKey !== 'APPROVED'
     || post.human_decision
-    || summary.appealPending,
+    || summary.appealPending
+    || summary.appealReason
+    || summary.appealResolutionReason,
   );
   return {
     showReviewDetails,
-    showSubmitAppeal: summary.status === 'BLOCKED' && summary.canSubmitAppeal,
-    showAppealPendingStatus: summary.appealPending,
+    showSubmitAppeal: summary.canSubmitAppeal === true,
+    showAppealPendingStatus: summary.stateKey === 'APPEAL_PENDING',
   };
 };

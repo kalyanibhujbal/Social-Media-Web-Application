@@ -1,11 +1,13 @@
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
-from typing import List
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Query, Request
+from typing import Annotated, List
 
 from app.schemas.comment import CommentCreate, CommentResponse
+from app.schemas.moderation import AppealRequest
 from app.schemas.post import AIPrediction
 from app.api.deps import get_current_user, get_optional_current_user
+from app.services.appeal_service import submit_content_appeal
 from app.services.sanitizer import InputSanitizer
 from app.services.preprocessing import TextPreprocessor
 from app.services.lang_detect import LanguageDetector
@@ -227,6 +229,9 @@ async def list_comments_for_post(
             payload["rejection_reason"] = None
             payload["human_decision"] = None
             payload["admin_reviewed"] = None
+            payload["appeal_requested_at"] = None
+            payload["appeal_status"] = None
+            payload["appeal"] = None
             payload["moderation_explanation"] = None
         result.append(CommentResponse(**payload))
     return result
@@ -335,6 +340,7 @@ async def delete_comment(comment_id: str, request: Request, current_user: dict =
             {"$set": {"parent_comment_id": comment.get("parent_comment_id")}},
         )
         await db_manager.db["comment_likes"].delete_many({"comment_id": comment_id})
+        await db_manager.db["appeals"].delete_many({"content_id": comment_id, "content_type": "comment"})
         await db_manager.db["moderation_logs"].delete_many({"content_id": comment_id})
     else:
         for reply in db_manager._collections["comments"]:
@@ -342,6 +348,31 @@ async def delete_comment(comment_id: str, request: Request, current_user: dict =
                 reply["parent_comment_id"] = comment.get("parent_comment_id")
         db_manager._collections["comments"] = [row for row in db_manager._collections["comments"] if row.get("id") != comment_id]
         db_manager._collections["comment_likes"] = [row for row in db_manager._collections["comment_likes"] if row.get("comment_id") != comment_id]
+        db_manager._collections["appeals"] = [
+            row for row in db_manager._collections.get("appeals", [])
+            if not (row.get("content_id") == comment_id and row.get("content_type") == "comment")
+        ]
         db_manager._collections["moderation_logs"] = [row for row in db_manager._collections["moderation_logs"] if row.get("content_id") != comment_id]
     await audit_logger.log_event(current_user["id"], current_user["role"], "COMMENT_DELETED", "A user deleted their own comment.")
     return {"status": "DELETED"}
+
+
+@router.post("/{comment_id}/appeal", response_model=CommentResponse)
+async def appeal_comment_moderation_decision(
+    comment_id: str,
+    appeal: AppealRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+):
+    """Allow the comment author to appeal a blocked comment."""
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limit_check(client_ip, max_requests=10, window_seconds=60)
+    updated_comment = await submit_content_appeal(
+        "comment",
+        comment_id,
+        current_user,
+        appeal.reason,
+        raw_idempotency_key=idempotency_key,
+    )
+    return CommentResponse(**updated_comment)

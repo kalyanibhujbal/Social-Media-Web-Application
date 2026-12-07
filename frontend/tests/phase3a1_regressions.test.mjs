@@ -261,7 +261,7 @@ test('Issue 2 & 3: visibility helpers and PostCard/AdminModerationHistory SSR fo
   assert.doesNotMatch(pendingHtml, /Submit appeal/);
   assert.doesNotMatch(pendingHtml, /Request review \(appeal\)/);
 
-  // 2. Rejected (BLOCKED) -> View review details + ONE Submit appeal button
+  // 2. Rejected (BLOCKED) -> View review details + ONE Submit appeal button, WITHOUT duplicate rejection reason text
   const rejectedPost = {
     ...pendingInitialPost,
     id: 'p-rejected',
@@ -288,21 +288,32 @@ test('Issue 2 & 3: visibility helpers and PostCard/AdminModerationHistory SSR fo
   );
   assert.match(rejectedHtml, /View review details/);
   assert.equal((rejectedHtml.match(/Submit appeal/g) || []).length, 1);
-  assert.match(rejectedHtml, /Targeted insult against a member\./);
+  assert.equal((rejectedHtml.match(/Targeted insult against a member\./g) || []).length, 1);
   assert.doesNotMatch(rejectedHtml, /Request human review/);
 
-  // 3. Appeal pending (FLAGGED_FOR_REVIEW with appeal_requested_at / prior human rejection)
+  // 3. Appeal pending (BLOCKED with appeal_status=PENDING) -> no Submit appeal button, shows submitted appeal reason & original rejection reason
   const appealedPendingPost = {
     ...rejectedPost,
     id: 'p-appealed',
-    moderation_status: 'FLAGGED_FOR_REVIEW',
-    admin_reviewed: false,
+    moderation_status: 'BLOCKED',
+    appeal_status: 'PENDING',
     appeal_requested_at: '2026-12-07T08:07:00Z',
+    appeal: {
+      id: 'app-1',
+      status: 'PENDING',
+      appeal_reason: 'Educational discussion, not targeted abuse.',
+      submitted_at: '2026-12-07T08:07:00Z',
+      original_decision: 'BLOCKED',
+      original_rejection_reason: 'Targeted insult against a member.',
+      is_legacy_appeal: false,
+    },
   };
   const appealSummary = getUserModerationSummary(appealedPendingPost);
+  assert.equal(appealSummary.stateKey, 'APPEAL_PENDING');
   assert.equal(appealSummary.appealPending, true);
   assert.equal(appealSummary.canSubmitAppeal, false);
-  assert.equal(appealSummary.rejectionReason, 'Targeted insult against a member.');
+  assert.equal(appealSummary.originalRejectionReason, 'Targeted insult against a member.');
+  assert.equal(appealSummary.appealReason, 'Educational discussion, not targeted abuse.');
   const appealedHtml = await renderComponent(
     '/src/components/posts/PostCard.jsx',
     'PostCard',
@@ -311,9 +322,82 @@ test('Issue 2 & 3: visibility helpers and PostCard/AdminModerationHistory SSR fo
   );
   assert.match(appealedHtml, /View review details/);
   assert.match(appealedHtml, /Appeal pending human review/);
-  assert.match(appealedHtml, /Prior rejection reason:/);
+  assert.match(appealedHtml, /Original rejection reason:/);
+  assert.match(appealedHtml, /Educational discussion, not targeted abuse\./);
   assert.doesNotMatch(appealedHtml, /Submit appeal/);
   assert.doesNotMatch(appealedHtml, /Request human review/);
+
+  // 3b. Appeal accepted & Appeal rejected distinct states
+  const appealAcceptedPost = {
+    ...rejectedPost,
+    id: 'p-appeal-accepted',
+    moderation_status: 'APPROVED',
+    appeal_status: 'ACCEPTED',
+    appeal: {
+      id: 'app-2',
+      status: 'ACCEPTED',
+      appeal_reason: 'Benign context confirmed.',
+      submitted_at: '2026-12-07T08:07:00Z',
+      original_decision: 'BLOCKED',
+      original_rejection_reason: 'Targeted insult against a member.',
+      resolution_reason: 'Context reviewed and approved.',
+      resolved_at: '2026-12-07T08:15:00Z',
+      is_legacy_appeal: false,
+    },
+  };
+  const acceptedHtml = await renderComponent(
+    '/src/components/posts/PostCard.jsx',
+    'PostCard',
+    { post: appealAcceptedPost, showApprovedStatus: true },
+    { authUser: owner },
+  );
+  assert.match(acceptedHtml, /Appeal accepted — published/);
+  assert.match(acceptedHtml, /Context reviewed and approved\./);
+  assert.doesNotMatch(acceptedHtml, /Submit appeal/);
+
+  const appealRejectedPost = {
+    ...rejectedPost,
+    id: 'p-appeal-rejected',
+    moderation_status: 'BLOCKED',
+    appeal_status: 'REJECTED',
+    appeal: {
+      id: 'app-3',
+      status: 'REJECTED',
+      appeal_reason: 'Please reconsider.',
+      submitted_at: '2026-12-07T08:07:00Z',
+      original_decision: 'BLOCKED',
+      original_rejection_reason: 'Targeted insult against a member.',
+      resolution_reason: 'Policy violation confirmed on appeal.',
+      resolved_at: '2026-12-07T08:16:00Z',
+      is_legacy_appeal: false,
+    },
+  };
+  const appealRejectedHtml = await renderComponent(
+    '/src/components/posts/PostCard.jsx',
+    'PostCard',
+    { post: appealRejectedPost, showApprovedStatus: true },
+    { authUser: owner },
+  );
+  assert.match(appealRejectedHtml, /Appeal rejected — content remains unpublished/);
+  assert.match(appealRejectedHtml, /Policy violation confirmed on appeal\./);
+  assert.doesNotMatch(appealRejectedHtml, /Submit appeal/);
+
+  // 3c. Legacy appeal record without appeal_reason renders unavailable message conservatively
+  const legacyAppealPost = {
+    ...rejectedPost,
+    id: 'p-legacy-appeal',
+    moderation_status: 'FLAGGED_FOR_REVIEW',
+    admin_reviewed: false,
+    appeal_requested_at: '2026-12-07T07:59:58Z',
+  };
+  const legacyHtml = await renderComponent(
+    '/src/components/posts/PostCard.jsx',
+    'PostCard',
+    { post: legacyAppealPost, showApprovedStatus: true },
+    { authUser: owner },
+  );
+  assert.match(legacyHtml, /Submitted appeal reason unavailable/);
+  assert.doesNotMatch(legacyHtml, /Submit appeal/);
 
   // 4. Approved -> No appeal/review request buttons
   const approvedPost = {
@@ -342,7 +426,7 @@ test('Issue 2 & 3: visibility helpers and PostCard/AdminModerationHistory SSR fo
   assert.doesNotMatch(approvedHtml, /Submit appeal/);
   assert.doesNotMatch(approvedHtml, /Request human review/);
 
-  // 5. AdminModerationHistory reflects appeal transition without misleading contradiction
+  // 5. AdminModerationHistory and AppealsQueuePanel SSR checks
   const adminHistoryHtml = await renderComponent(
     '/src/components/admin/AdminModerationHistory.jsx',
     'AdminModerationHistory',
@@ -366,7 +450,80 @@ test('Issue 2 & 3: visibility helpers and PostCard/AdminModerationHistory SSR fo
   );
   assert.match(adminHistoryHtml, /Prior: BLOCKED \(ADMIN\) · Appealed for re-review/);
 
-  // 6. Dashboard no longer contains redundant Request review (appeal) action
+  const appealsQueueHtml = await renderComponent(
+    '/src/components/admin/AppealsQueuePanel.jsx',
+    'AppealsQueuePanel',
+    {
+      appeals: [{
+        id: 'app-queue-1',
+        content_id: 'c-1',
+        content_type: 'comment',
+        content: 'Blocked comment awaiting appeal',
+        content_moderation_status: 'BLOCKED',
+        original_rejection_reason: 'Rude phrasing.',
+        appeal_reason: 'Misunderstood sarcasm.',
+        submitted_at: '2026-12-07T08:07:00Z',
+        status: 'PENDING',
+      }],
+    },
+  );
+  assert.match(appealsQueueHtml, /Blocked comment awaiting appeal/);
+  assert.match(appealsQueueHtml, /Rude phrasing\./);
+  assert.match(appealsQueueHtml, /Misunderstood sarcasm\./);
+  assert.match(appealsQueueHtml, /Accept appeal/);
+  assert.match(appealsQueueHtml, /Reject appeal/);
+
+  // 6. UserCommentList renders Submit appeal on rejected comment and hides it when pending/rejected appeal
+  const commentsHtml = await renderComponent(
+    '/src/components/dashboard/UserCommentList.jsx',
+    'UserCommentList',
+    {
+      comments: [
+        {
+          id: 'c-elig',
+          content: 'Comment eligible for appeal',
+          moderation_status: 'BLOCKED',
+          rejection_reason: 'Too harsh.',
+          ai_prediction: basePrediction,
+          created_at: '2026-12-07T08:00:00Z',
+        },
+        {
+          id: 'c-pend',
+          content: 'Comment appeal pending',
+          moderation_status: 'BLOCKED',
+          appeal_status: 'PENDING',
+          rejection_reason: 'Harsh tone.',
+          appeal: {
+            id: 'ca-1',
+            status: 'PENDING',
+            appeal_reason: 'Clarified intent.',
+            submitted_at: '2026-12-07T08:02:00Z',
+            original_rejection_reason: 'Harsh tone.',
+          },
+          ai_prediction: basePrediction,
+          created_at: '2026-12-07T08:01:00Z',
+        },
+      ],
+    },
+  );
+  assert.equal((commentsHtml.match(/Submit appeal/g) || []).length, 1);
+  assert.match(commentsHtml, /Clarified intent\./);
+  assert.match(commentsHtml, /Appeal pending/);
+
+  // 7. AppealSubmissionModal disables Submit appeal until >= 5 chars
+  const appealModalHtml = await renderComponent(
+    '/src/components/moderation/AppealSubmissionModal.jsx',
+    'AppealSubmissionModal',
+    {
+      item: rejectedPost,
+      contentType: 'post',
+    },
+  );
+  assert.match(appealModalHtml, /Appeal rejected post/);
+  assert.match(appealModalHtml, /Targeted insult against a member\./);
+  assert.match(appealModalHtml, /<button[^>]*type="submit"[^>]*disabled=""[^>]*>Submit appeal<\/button>/);
+
+  // 8. Dashboard no longer contains redundant Request review (appeal) action
   const dashboardSource = await fs.readFile(
     path.resolve(import.meta.dirname, '../src/pages/Dashboard.jsx'),
     'utf8',

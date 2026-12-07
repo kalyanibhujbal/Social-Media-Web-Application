@@ -115,7 +115,7 @@ export const Dashboard = () => {
       {!loading && dashboard && activeSection === 'comments' && (
         <section aria-label="My comments" className="card dashboard-section-card">
           <h2>My comments</h2>
-          <UserCommentList comments={myComments} />
+          <UserCommentList comments={myComments} onCommentUpdated={fetchDashboard} />
         </section>
       )}
 

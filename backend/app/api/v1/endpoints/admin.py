@@ -1,13 +1,21 @@
 import re
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
-from typing import List, Dict, Any, Optional
+import uuid
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Request, Query
+from typing import Annotated, List, Dict, Any, Optional
 from datetime import datetime, timezone
 
-from app.schemas.moderation import AdminReviewAction, AuditLogResponse, PrivacyRequestStatusUpdate
+from app.schemas.moderation import (
+    AdminAppealDecisionAction,
+    AdminAppealItem,
+    AdminReviewAction,
+    AuditLogResponse,
+    PrivacyRequestStatusUpdate,
+)
 from app.schemas.admin import AdminUserAccessUpdate
 from app.schemas.dashboard import AnalyticsResponse, AdminUserSummary, ConfidenceBucket, AdminContentResponse
 from app.api.deps import require_admin, require_moderator_or_admin
 from app.core.database import db_manager
+from app.services.appeal_service import is_legacy_appealed_item, list_admin_appeals, resolve_content_appeal
 from app.services.audit_logger import audit_logger
 from app.services.moderation_log_service import update_human_review
 from app.middleware.rate_limit import rate_limit_check
@@ -117,6 +125,8 @@ def _admin_content(item: dict, content_type: str) -> AdminContentResponse:
         rejection_reason=item.get("rejection_reason"),
         human_decision=_sanitized_human_decision(item),
         admin_reviewed=bool(item.get("admin_reviewed", False)),
+        appeal_status=item.get("appeal_status"),
+        appeal=item.get("appeal"),
         created_at=item.get("created_at", ""),
     )
 
@@ -142,13 +152,19 @@ async def get_review_queue(request: Request, admin: dict = Depends(require_moder
             cursor = db_manager.db[collection_name].find({
                 "moderation_status": {"$in": ["FLAGGED_FOR_REVIEW", "BLOCKED"]},
                 "admin_reviewed": {"$ne": True},
+                "appeal_status": {"$ne": "PENDING"},
             }).sort("created_at", -1)
-            items = await cursor.to_list(length=None)
+            items = [
+                item for item in await cursor.to_list(length=None)
+                if not is_legacy_appealed_item(item)
+            ]
         else:
             items = [
                 item for item in db_manager._collections.get(collection_name, [])
                 if item.get("moderation_status") in {"FLAGGED_FOR_REVIEW", "BLOCKED"}
                 and not item.get("admin_reviewed", False)
+                and item.get("appeal_status") != "PENDING"
+                and not is_legacy_appealed_item(item)
             ]
         queued.extend(_admin_content(item, content_type) for item in items)
     return sorted(queued, key=lambda item: item.created_at, reverse=True)
@@ -168,6 +184,12 @@ async def get_content_for_review(
     item = await _find_content(content_type, post_id)
     if not item:
         raise HTTPException(status_code=404, detail="Content not found.")
+
+    if item.get("appeal_status") == "PENDING" or is_legacy_appealed_item(item):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This content has a pending appeal. Resolve it through the Appeals queue instead of initial review.",
+        )
     return _admin_content(item, content_type)
 
 
@@ -200,6 +222,12 @@ async def review_post(
     item = await _find_content(content_type, post_id)
     if not item:
         raise HTTPException(status_code=404, detail="Content not found.")
+
+    if item.get("appeal_status") == "PENDING" or is_legacy_appealed_item(item):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This content has a pending appeal. Resolve it through the Appeals queue instead of initial review.",
+        )
 
     review_action_log = action
     if action == "MARK_REVIEWED":
@@ -235,6 +263,7 @@ async def review_post(
 
     final_decision = update_fields.get("moderation_status", item.get("moderation_status"))
     update_fields["human_decision"] = {
+        "decision_id": str(uuid.uuid4()),
         "decision": final_decision,
         "review_action": review_action_log,
         "reviewer_id": admin["id"],
@@ -299,6 +328,7 @@ async def get_moderation_history(request: Request, admin: dict = Depends(require
     sanitized = []
     for log in logs:
         human_review = log.get("human_review") or {}
+        appeal_res = log.get("appeal_resolution") or {}
         sanitized.append({
             "content_id": log.get("content_id", log.get("post_id")),
             "content_type": log.get("content_type", "post"),
@@ -308,6 +338,14 @@ async def get_moderation_history(request: Request, admin: dict = Depends(require
             "action_taken": log.get("action_taken"),
             "timestamp": log.get("timestamp"),
             "appeal_requested_at": log.get("appeal_requested_at"),
+            "appeal_status": log.get("appeal_status"),
+            "appeal_resolution": ({
+                "appeal_id": appeal_res.get("appeal_id"),
+                "decision": appeal_res.get("decision"),
+                "resolution_reason": appeal_res.get("resolution_reason"),
+                "resolved_at": appeal_res.get("resolved_at"),
+                "reviewer_role": appeal_res.get("reviewer_role"),
+            } if appeal_res else None),
             "human_review": ({
                 "reviewer_role": human_review.get("reviewer_role"),
                 "decision": human_review.get("decision"),
@@ -317,6 +355,42 @@ async def get_moderation_history(request: Request, admin: dict = Depends(require
             } if human_review else None),
         })
     return sanitized
+
+
+@router.get("/appeals", response_model=List[AdminAppealItem])
+async def get_appeals_queue(
+    request: Request,
+    status_filter: str = Query("PENDING", alias="status"),
+    content_type: str = Query("all"),
+    admin: dict = Depends(require_moderator_or_admin),
+):
+    """List pending or resolved moderation appeals without exposing user or reviewer identities."""
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    rate_limit_check(client_ip, max_requests=30, window_seconds=60)
+    rows = await list_admin_appeals(status_filter=status_filter, content_type_filter=content_type)
+    return [AdminAppealItem(**row) for row in rows]
+
+
+@router.post("/appeals/{appeal_id}/resolve", response_model=AdminAppealItem)
+async def resolve_appeal(
+    appeal_id: str,
+    decision: AdminAppealDecisionAction,
+    request: Request,
+    admin: dict = Depends(require_moderator_or_admin),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+):
+    """Accept or reject a pending appeal with a mandatory resolution reason."""
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    rate_limit_check(client_ip, max_requests=30, window_seconds=60)
+    resolved = await resolve_content_appeal(
+        appeal_id=appeal_id,
+        raw_action=decision.action,
+        confirm_action=decision.confirm_action,
+        raw_decision_reason=decision.decision_reason,
+        admin=admin,
+        raw_idempotency_key=idempotency_key,
+    )
+    return AdminAppealItem(**resolved)
 
 
 @router.get("/users", response_model=List[AdminUserSummary])

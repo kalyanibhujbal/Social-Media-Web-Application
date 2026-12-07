@@ -305,14 +305,30 @@ export const api = {
     return res.json();
   },
 
-  appealPost: async (postId, reason) => {
-    const res = await fetch(`${API_BASE_URL}/posts/${postId}/appeal`, {
-      method: 'POST', credentials: 'include', headers: getHeaders(),
+  appealPost: async (postId, reason, idempotencyKey = null) => {
+    const headers = getHeaders();
+    if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey);
+    const res = await fetch(`${API_BASE_URL}/posts/${encodeURIComponent(postId)}/appeal`, {
+      method: 'POST', credentials: 'include', headers,
       body: JSON.stringify({ reason })
     });
     if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.detail || 'Appeal failed');
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Appeal failed'));
+    }
+    return res.json();
+  },
+
+  appealComment: async (commentId, reason, idempotencyKey = null) => {
+    const headers = getHeaders();
+    if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey);
+    const res = await fetch(`${API_BASE_URL}/comments/${encodeURIComponent(commentId)}/appeal`, {
+      method: 'POST', credentials: 'include', headers,
+      body: JSON.stringify({ reason })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Comment appeal failed'));
     }
     return res.json();
   },
@@ -560,6 +576,36 @@ export const api = {
   getModerationHistory: async () => {
     const res = await fetch(`${API_BASE_URL}/admin/moderation-history`, { credentials: 'include', headers: getHeaders() });
     if (!res.ok) throw new Error('Failed to fetch moderation history');
+    return res.json();
+  },
+
+  getAdminAppeals: async (statusFilter = 'PENDING', contentType = 'all') => {
+    const params = new URLSearchParams({ status: statusFilter, content_type: contentType });
+    const res = await fetch(`${API_BASE_URL}/admin/appeals?${params}`, { credentials: 'include', headers: getHeaders() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Failed to fetch moderation appeals'));
+    }
+    return res.json();
+  },
+
+  resolveAdminAppeal: async (appealId, action, confirmAction = true, decisionReason = '', idempotencyKey = null) => {
+    const headers = getHeaders();
+    if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey);
+    const res = await fetch(`${API_BASE_URL}/admin/appeals/${encodeURIComponent(appealId)}/resolve`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({
+        action,
+        confirm_action: confirmAction,
+        decision_reason: typeof decisionReason === 'string' ? decisionReason.trim() : '',
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Failed to resolve appeal'));
+    }
     return res.json();
   },
 
