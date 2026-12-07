@@ -2,25 +2,33 @@ import React, { useState } from 'react';
 import { api } from '../../services/api';
 import { formatConfidenceDisplay, isConfidenceAvailable } from '../../utils/moderationDisplay';
 import { ContentReviewPanel } from './ContentReviewPanel';
+import { RejectionReasonModal } from './RejectionReasonModal';
 
 const CONFIRMATION_ACTIONS = new Set(['APPROVED', 'BLOCKED', 'REJECT', 'FLAG', 'FLAGGED_FOR_REVIEW']);
 
 export const ReviewQueueTable = ({ queue, onReviewed }) => {
   const [loadingId, setLoadingId] = useState(null);
   const [inspectItem, setInspectItem] = useState(null);
+  const [rejectItem, setRejectItem] = useState(null);
+  const [rejectError, setRejectError] = useState('');
   const [error, setError] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
 
   const handleAction = async (item, action) => {
     const apiAction = action === 'REJECT' ? 'BLOCKED' : action;
+    if (apiAction === 'BLOCKED') {
+      setError('');
+      setRejectError('');
+      setRejectItem(item);
+      return;
+    }
+
     let confirmAction = false;
-    if (CONFIRMATION_ACTIONS.has(action) || apiAction === 'BLOCKED' || apiAction === 'FLAGGED_FOR_REVIEW') {
+    if (CONFIRMATION_ACTIONS.has(action) || apiAction === 'FLAGGED_FOR_REVIEW') {
       const actionLabel = apiAction === 'APPROVED'
         ? 'approve and publish'
-        : apiAction === 'BLOCKED'
-          ? 'reject and block'
-          : 'flag for manual review';
+        : 'flag for manual review';
       const ok = window.confirm(`Confirm ${actionLabel} for this content?`);
       if (!ok) return;
       confirmAction = true;
@@ -34,6 +42,29 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
       if (onReviewed) onReviewed();
     } catch (err) {
       setError(err.message || 'Action failed');
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  const handleRejectConfirm = async (rejectionReason) => {
+    if (!rejectItem) return;
+    const itemKey = `${rejectItem.content_type}-${rejectItem.id}`;
+    setLoadingId(itemKey);
+    setRejectError('');
+    setError('');
+    try {
+      await api.reviewPost(
+        rejectItem.id,
+        'REJECT',
+        rejectItem.content_type,
+        true,
+        rejectionReason,
+      );
+      setRejectItem(null);
+      if (onReviewed) onReviewed();
+    } catch (err) {
+      setRejectError(err.message || 'Rejection failed');
     } finally {
       setLoadingId(null);
     }
@@ -180,6 +211,19 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
             setInspectItem(null);
             if (onReviewed) onReviewed();
           }}
+        />
+      )}
+
+      {rejectItem && (
+        <RejectionReasonModal
+          item={rejectItem}
+          busy={loadingId === `${rejectItem.content_type}-${rejectItem.id}`}
+          serverError={rejectError}
+          onCancel={() => {
+            setRejectItem(null);
+            setRejectError('');
+          }}
+          onConfirm={handleRejectConfirm}
         />
       )}
     </>

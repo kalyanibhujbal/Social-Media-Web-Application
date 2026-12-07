@@ -1,5 +1,15 @@
 import React from 'react';
-import { formatHistoryConfidence } from '../../utils/moderationDisplay';
+import {
+  formatHistoryConfidence,
+  formatHumanDecisionAction,
+  getUserModerationSummary,
+} from '../../utils/moderationDisplay';
+
+const statusBadgeClass = (status) => {
+  if (status === 'APPROVED') return 'badge badge-normal';
+  if (status === 'BLOCKED') return 'badge badge-hate';
+  return 'badge badge-flagged';
+};
 
 export const ModerationHistoryTable = ({ history }) => {
   if (!history.length) {
@@ -14,35 +24,67 @@ export const ModerationHistoryTable = ({ history }) => {
           <tr>
             <th scope="col">When</th>
             <th scope="col">Type</th>
-            <th scope="col">Category</th>
-            <th scope="col">Confidence</th>
-            <th scope="col">Recommendation</th>
+            <th scope="col">AI category</th>
+            <th scope="col">AI confidence</th>
+            <th scope="col">AI recommendation</th>
             <th scope="col">Final status</th>
-            <th scope="col">Human review</th>
+            <th scope="col">Human decision &amp; reason</th>
           </tr>
         </thead>
         <tbody>
-          {history.map((entry, idx) => (
-            <tr key={`${entry.content_type}-${entry.content_id}-${entry.timestamp}-${idx}`}>
-              <td className="admin-time-cell">
-                {entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '—'}
-              </td>
-              <td>{entry.content_type}</td>
-              <td>{entry.ai_label}</td>
-              <td>{formatHistoryConfidence(entry)}</td>
-              <td>{entry.recommendation || '—'}</td>
-              <td>
-                <span className="badge badge-flagged" aria-label={`Status ${entry.action_taken}`}>
-                  {entry.action_taken}
-                </span>
-              </td>
-              <td style={{ fontSize: '0.85rem' }}>
-                {entry.human_review?.reviewed_at
-                  ? `${entry.human_review.review_action || 'Reviewed'}`
-                  : '—'}
-              </td>
-            </tr>
-          ))}
+          {history.map((entry, idx) => {
+            const summary = getUserModerationSummary({
+              moderation_status: entry.action_taken,
+              appeal_requested_at: entry.appeal_requested_at,
+              human_review: entry.human_review,
+            });
+            const hasHumanReview = Boolean(entry.human_review?.reviewed || entry.human_review?.reviewed_at);
+            return (
+              <tr key={`${entry.content_type}-${entry.content_id}-${entry.timestamp}-${idx}`}>
+                <td className="admin-time-cell">
+                  {entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '—'}
+                </td>
+                <td>{entry.content_type}</td>
+                <td>{entry.ai_label}</td>
+                <td>{formatHistoryConfidence(entry)}</td>
+                <td>{entry.recommendation || '—'}</td>
+                <td>
+                  <span className={statusBadgeClass(entry.action_taken)} aria-label={`Status ${entry.action_taken}`}>
+                    {entry.action_taken}
+                  </span>
+                </td>
+                <td style={{ maxWidth: '280px' }}>
+                  {hasHumanReview ? (
+                    <>
+                      <div className="human-decision-heading" style={{ fontSize: '0.8rem' }}>
+                        {summary.appealPending
+                          ? `Prior: ${formatHumanDecisionAction(entry.human_review)} · Appeal pending`
+                          : formatHumanDecisionAction(entry.human_review)}
+                      </div>
+                      {(summary.status === 'BLOCKED' || summary.appealPending) && (
+                        summary.rejectionReason ? (
+                          <div className="table-reason-text">{summary.rejectionReason}</div>
+                        ) : (
+                          summary.status === 'BLOCKED' && (
+                            <div className="table-reason-legacy">{summary.detail}</div>
+                          )
+                        )
+                      )}
+                      {entry.human_review?.reviewed_at && (
+                        <div className="admin-time-cell">
+                          {new Date(entry.human_review.reviewed_at).toLocaleString()}
+                        </div>
+                      )}
+                    </>
+                  ) : summary.status === 'BLOCKED' ? (
+                    <div className="table-reason-legacy">{summary.detail}</div>
+                  ) : (
+                    '—'
+                  )}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

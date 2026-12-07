@@ -238,7 +238,17 @@ async def get_public_user_posts(
         lambda row: row.get("author_id") == user_id and row.get("moderation_status") == "APPROVED",
         sort_key="created_at", reverse=True, limit=100,
     )
-    return [PostResponse(**row) for row in rows]
+    viewer_id = current_user.get("id") if current_user else None
+    return [PostResponse(**{
+        **row,
+        **({} if viewer_id and row.get("author_id") == viewer_id else {
+            "rejection_reason": None,
+            "human_decision": None,
+            "admin_reviewed": None,
+            "appeal_requested_at": None,
+            "moderation_explanation": None,
+        }),
+    }) for row in rows]
 
 
 @router.get("/connections/suggestions", response_model=list[PublicProfile])
@@ -970,5 +980,12 @@ async def global_search(request: Request, q: str = Query(..., min_length=2, max_
             "like_count": like_counts.get(post["id"], 0),
             "liked_by_me": post["id"] in liked_ids,
             "saved_by_me": post["id"] in saved_ids,
+            **({} if post.get("author_id") == current_user["id"] else {
+                "rejection_reason": None,
+                "human_decision": None,
+                "admin_reviewed": None,
+                "appeal_requested_at": None,
+                "moderation_explanation": None,
+            }),
         }) for post in posts],
     }

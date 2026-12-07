@@ -118,10 +118,13 @@ async def get_user_dashboard(
             recommendation=log.get("recommendation"),
             action_taken=log.get("action_taken", "UNKNOWN"),
             timestamp=log.get("timestamp", ""),
+            appeal_requested_at=log.get("appeal_requested_at"),
             human_review=(
                 {
                     "reviewer_role": log["human_review"].get("reviewer_role"),
+                    "decision": log["human_review"].get("decision"),
                     "review_action": log["human_review"].get("review_action"),
+                    "rejection_reason": log["human_review"].get("rejection_reason"),
                     "reviewed_at": log["human_review"].get("reviewed_at"),
                 }
                 if log.get("human_review") else None

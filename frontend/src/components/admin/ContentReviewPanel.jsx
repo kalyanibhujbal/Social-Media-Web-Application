@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
 import { formatConfidenceDisplay } from '../../utils/moderationDisplay';
+import { RejectionReasonModal } from './RejectionReasonModal';
 
-const CONFIRMATION_ACTIONS = new Set(['APPROVED', 'BLOCKED', 'REJECT', 'FLAG', 'FLAGGED_FOR_REVIEW']);
+const CONFIRMATION_ACTIONS = new Set(['APPROVED', 'FLAG', 'FLAGGED_FOR_REVIEW']);
 
 export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed }) => {
   const [post, setPost] = useState(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [showRejectModal, setShowRejectModal] = useState(false);
+  const [rejectError, setRejectError] = useState('');
   const [error, setError] = useState('');
   const dialogRef = useRef(null);
 
@@ -38,13 +41,17 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
 
   const runAction = async (action) => {
     const normalized = action === 'REJECT' ? 'BLOCKED' : action;
+    if (normalized === 'BLOCKED') {
+      setRejectError('');
+      setShowRejectModal(true);
+      return;
+    }
+
     let confirmAction = false;
     if (CONFIRMATION_ACTIONS.has(action) || CONFIRMATION_ACTIONS.has(normalized)) {
       const actionLabel = normalized === 'APPROVED'
         ? 'approve and publish'
-        : normalized === 'BLOCKED'
-          ? 'reject and block'
-          : 'flag for manual review';
+        : 'flag for manual review';
       const ok = window.confirm(`Confirm ${actionLabel} for this content?`);
       if (!ok) return;
       confirmAction = true;
@@ -58,6 +65,21 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
       if (onClose) onClose();
     } catch (err) {
       setError(err.message || 'Action failed');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const confirmReject = async (reason) => {
+    setActionLoading(true);
+    setRejectError('');
+    try {
+      await api.reviewPost(itemId, 'BLOCKED', contentType, true, reason);
+      setShowRejectModal(false);
+      if (onReviewed) onReviewed();
+      if (onClose) onClose();
+    } catch (err) {
+      setRejectError(err.message || 'Rejection failed');
     } finally {
       setActionLoading(false);
     }
@@ -105,22 +127,26 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
 
         {post && (
           <div>
-            <dl className="admin-dl">
+            <h3 className="admin-subheading">Submitted content &amp; automated AI prediction</h3>
+            <dl className="admin-dl" style={{ marginBottom: '1.1rem' }}>
               <dt>Content type</dt>
               <dd>{contentType}</dd>
 
               <dt>Content</dt>
               <dd className="admin-content-body">{post.content}</dd>
 
-              <dt>Prediction</dt>
-              <dd>{post.ai_prediction?.label}</dd>
+              <dt>AI prediction</dt>
+              <dd>{post.ai_prediction?.label || '—'}</dd>
 
-              <dt>Confidence</dt>
+              <dt>AI confidence</dt>
               <dd>
                 {formatConfidenceDisplay(post.ai_prediction, { includeLevel: true })}
               </dd>
 
-              <dt>Model explanation</dt>
+              <dt>AI recommendation</dt>
+              <dd>{post.moderation_recommendation || '—'}</dd>
+
+              <dt>AI rule indicators</dt>
               <dd>
                 {post.ai_prediction?.explanation ? (
                   <>
@@ -136,16 +162,7 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
                 ) : '—'}
               </dd>
 
-              <dt>Moderation explanation</dt>
-              <dd>{post.moderation_explanation || '—'}</dd>
-
-              <dt>Recommendation</dt>
-              <dd>{post.moderation_recommendation || '—'}</dd>
-
-              <dt>Final status</dt>
-              <dd>{post.moderation_status}</dd>
-
-              <dt>Timestamp</dt>
+              <dt>Submitted</dt>
               <dd>{new Date(post.created_at).toLocaleString()}</dd>
 
               <dt>Inference time</dt>
@@ -155,6 +172,31 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
               <dd>
                 {post.ai_prediction?.model_name || '—'} v{post.ai_prediction?.model_version || '—'}
               </dd>
+            </dl>
+
+            <h3 className="admin-subheading">Human moderation decision</h3>
+            <dl className="admin-dl">
+              <dt>Final status</dt>
+              <dd>{post.moderation_status}</dd>
+
+              <dt>Human decision</dt>
+              <dd>
+                {post.human_decision
+                  ? `${post.human_decision.decision || post.human_decision.review_action || post.moderation_status}${post.human_decision.reviewer_role ? ` (${post.human_decision.reviewer_role})` : ''}`
+                  : (post.admin_reviewed ? 'Reviewed (legacy record)' : 'Awaiting human review')}
+              </dd>
+
+              <dt>Reviewed at</dt>
+              <dd>{post.human_decision?.reviewed_at ? new Date(post.human_decision.reviewed_at).toLocaleString() : '—'}</dd>
+
+              <dt>Rejection reason</dt>
+              <dd>
+                {post.rejection_reason || post.human_decision?.rejection_reason
+                  || (post.moderation_status === 'BLOCKED' ? 'No rejection reason recorded (legacy record).' : '—')}
+              </dd>
+
+              <dt>Status message</dt>
+              <dd>{post.moderation_explanation || '—'}</dd>
             </dl>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '1.25rem' }}>
@@ -174,6 +216,18 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
           </div>
         )}
       </div>
+      {showRejectModal && post && (
+        <RejectionReasonModal
+          item={{ id: itemId, content_type: contentType, content: post.content, ai_prediction: post.ai_prediction }}
+          busy={actionLoading}
+          serverError={rejectError}
+          onCancel={() => {
+            setShowRejectModal(false);
+            setRejectError('');
+          }}
+          onConfirm={confirmReject}
+        />
+      )}
     </div>
   );
 };

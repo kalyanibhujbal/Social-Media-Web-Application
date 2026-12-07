@@ -1,5 +1,6 @@
+import re
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 
 from app.schemas.moderation import AdminReviewAction, AuditLogResponse, PrivacyRequestStatusUpdate
@@ -84,6 +85,26 @@ def _confidence_distribution(items: List[dict]) -> List[ConfidenceBucket]:
     ]
 
 
+def _clean_rejection_reason(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", raw)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _sanitized_human_decision(item: dict) -> Optional[Dict[str, Any]]:
+    raw = item.get("human_decision")
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "decision": raw.get("decision"),
+        "review_action": raw.get("review_action"),
+        "reviewer_role": raw.get("reviewer_role"),
+        "rejection_reason": raw.get("rejection_reason"),
+        "reviewed_at": raw.get("reviewed_at"),
+    }
+
+
 def _admin_content(item: dict, content_type: str) -> AdminContentResponse:
     return AdminContentResponse(
         id=item["id"],
@@ -93,6 +114,9 @@ def _admin_content(item: dict, content_type: str) -> AdminContentResponse:
         moderation_recommendation=item.get("moderation_recommendation"),
         moderation_status=item.get("moderation_status", "UNKNOWN"),
         moderation_explanation=item.get("moderation_explanation"),
+        rejection_reason=item.get("rejection_reason"),
+        human_decision=_sanitized_human_decision(item),
+        admin_reviewed=bool(item.get("admin_reviewed", False)),
         created_at=item.get("created_at", ""),
     )
 
@@ -166,6 +190,13 @@ async def review_post(
             detail="Confirm this moderation decision before applying it.",
         )
 
+    cleaned_reason = _clean_rejection_reason(review.rejection_reason)
+    if action == "BLOCKED" and len(cleaned_reason) < 5:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A clear rejection reason (at least 5 characters) is required when rejecting content.",
+        )
+
     item = await _find_content(content_type, post_id)
     if not item:
         raise HTTPException(status_code=404, detail="Content not found.")
@@ -180,12 +211,37 @@ async def review_post(
     elif action == "FLAGGED_FOR_REVIEW":
         review_action_log = "FLAGGED_FOR_REVIEW"
 
+    now_iso = datetime.now(timezone.utc).isoformat()
     update_fields: Dict[str, Any] = {
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": now_iso,
         "admin_reviewed": True,
     }
-    if action != "MARK_REVIEWED":
-        update_fields["moderation_status"] = action
+    logged_rejection_reason: Optional[str] = item.get("rejection_reason")
+    if action == "BLOCKED":
+        update_fields["moderation_status"] = "BLOCKED"
+        update_fields["rejection_reason"] = cleaned_reason
+        update_fields["moderation_explanation"] = f"Rejected by moderator: {cleaned_reason}"
+        logged_rejection_reason = cleaned_reason
+    elif action == "APPROVED":
+        update_fields["moderation_status"] = "APPROVED"
+        update_fields["rejection_reason"] = None
+        update_fields["moderation_explanation"] = "Approved by human moderator and published."
+        logged_rejection_reason = None
+    elif action == "FLAGGED_FOR_REVIEW":
+        update_fields["moderation_status"] = "FLAGGED_FOR_REVIEW"
+        update_fields["rejection_reason"] = None
+        update_fields["moderation_explanation"] = "Flagged by human moderator for secondary review."
+        logged_rejection_reason = None
+
+    final_decision = update_fields.get("moderation_status", item.get("moderation_status"))
+    update_fields["human_decision"] = {
+        "decision": final_decision,
+        "review_action": review_action_log,
+        "reviewer_id": admin["id"],
+        "reviewer_role": admin.get("role", "ADMIN"),
+        "rejection_reason": logged_rejection_reason,
+        "reviewed_at": now_iso,
+    }
 
     collection_name = "posts" if content_type == "post" else "comments"
     if db_manager.use_mongo and db_manager.db is not None:
@@ -201,6 +257,7 @@ async def review_post(
         review_action=review_action_log,
         content_type=content_type,
         final_status=item.get("moderation_status"),
+        rejection_reason=logged_rejection_reason,
     )
 
     await audit_logger.log_event(
@@ -250,9 +307,12 @@ async def get_moderation_history(request: Request, admin: dict = Depends(require
             "recommendation": log.get("recommendation"),
             "action_taken": log.get("action_taken"),
             "timestamp": log.get("timestamp"),
+            "appeal_requested_at": log.get("appeal_requested_at"),
             "human_review": ({
                 "reviewer_role": human_review.get("reviewer_role"),
+                "decision": human_review.get("decision"),
                 "review_action": human_review.get("review_action"),
+                "rejection_reason": human_review.get("rejection_reason"),
                 "reviewed_at": human_review.get("reviewed_at"),
             } if human_review else None),
         })

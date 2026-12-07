@@ -212,6 +212,7 @@ async def list_comments_for_post(
         comments = sorted(comments, key=lambda x: x["created_at"])
 
     result = []
+    viewer_id = current_user.get("id") if current_user else None
     for comment in comments:
         if db_manager.use_mongo and db_manager.db is not None:
             query = {"comment_id": comment["id"]}
@@ -221,7 +222,13 @@ async def list_comments_for_post(
             likes = [like for like in db_manager._collections.get("comment_likes", []) if like.get("comment_id") == comment["id"]]
             like_count = len(likes)
             liked = bool(current_user and any(like.get("user_id") == current_user["id"] for like in likes))
-        result.append(CommentResponse(**{**comment, "like_count": like_count, "liked_by_me": liked}))
+        payload = {**comment, "like_count": like_count, "liked_by_me": liked}
+        if not viewer_id or comment.get("author_id") != viewer_id:
+            payload["rejection_reason"] = None
+            payload["human_decision"] = None
+            payload["admin_reviewed"] = None
+            payload["moderation_explanation"] = None
+        result.append(CommentResponse(**payload))
     return result
 
 

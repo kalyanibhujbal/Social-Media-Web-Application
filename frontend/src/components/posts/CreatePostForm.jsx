@@ -6,6 +6,12 @@ import {
   AlertCircle, CalendarDays, CheckCircle2, FileText, Image, MapPin, Video,
   Send, ShieldAlert, X,
 } from 'lucide-react';
+import {
+  createIdempotencyKey,
+  executeComposerSubmission,
+  getSubmissionFeedbackTitle,
+  isComposerValid,
+} from './composerHelpers';
 
 const FORMATS = [
   { id: 'post', label: 'Post', Icon: FileText },
@@ -42,6 +48,12 @@ export const CreatePostForm = ({ onPostCreated }) => {
   const [lastResult, setLastResult] = useState(null);
   const selectedMediaRef = useRef([]);
   const coverImageRef = useRef(null);
+  const submittingRef = useRef(false);
+  const idempotencyKeyRef = useRef(createIdempotencyKey());
+
+  const rotateIdempotencyKey = () => {
+    idempotencyKeyRef.current = createIdempotencyKey();
+  };
 
   useEffect(() => () => {
     selectedMediaRef.current.forEach((item) => URL.revokeObjectURL(item.previewUrl));
@@ -65,11 +77,13 @@ export const CreatePostForm = ({ onPostCreated }) => {
   };
 
   const chooseFormat = (nextFormat) => {
+    if (loading || submittingRef.current) return;
     if (nextFormat !== format) {
       clearSelectedMedia();
       clearCoverImage();
       setError('');
       setLastResult(null);
+      rotateIdempotencyKey();
       setFormat(nextFormat);
     }
   };
@@ -154,45 +168,46 @@ export const CreatePostForm = ({ onPostCreated }) => {
     clearCoverImage();
   };
 
+  const canSubmit = isComposerValid({
+    format,
+    content,
+    title,
+    eventDate,
+    eventTime,
+    location,
+    selectedMedia,
+  });
+
+  const markDraftEdited = () => {
+    if (lastResult) setLastResult(null);
+    if (error) setError('');
+  };
+
   const submit = async (event) => {
     event.preventDefault();
-    if (loading) return;
-    setLoading(true);
-    setProgress(0);
-    setError('');
-    setLastResult(null);
-    try {
-      let post;
-      if (format === 'post') {
-        post = await api.createPost(content.trim());
-      } else if (format === 'media') {
-        if (!selectedMedia.length) throw new Error('Choose at least one photo or video first.');
-        post = await api.createMediaPost(content.trim(), selectedMedia.map((item) => item.file), setProgress);
-      } else if (format === 'event') {
-        post = await api.createEvent({
-          title: title.trim(),
-          description: content.trim(),
-          eventDate,
-          eventTime,
-          location: location.trim(),
-          coverImage: coverImage?.file,
-        }, setProgress);
-      } else {
-        post = await api.createArticle({
-          title: title.trim(),
-          content: content.trim(),
-          coverImage: coverImage?.file,
-        }, setProgress);
-      }
-
-      setLastResult(post);
-      onPostCreated?.(post);
-      if (post.moderation_status === 'APPROVED') resetForm();
-    } catch (err) {
-      setError(err.message || 'Your content could not be submitted. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+    await executeComposerSubmission({
+      submittingRef,
+      draft: {
+        format,
+        content,
+        title,
+        eventDate,
+        eventTime,
+        location,
+        selectedMedia,
+        coverImage,
+      },
+      idempotencyKey: idempotencyKeyRef.current,
+      apiClient: api,
+      onProgress: setProgress,
+      setLoading,
+      setProgress,
+      setError,
+      setLastResult,
+      resetForm,
+      rotateIdempotencyKey,
+      onPostCreated,
+    });
   };
 
   const published = lastResult?.moderation_status === 'APPROVED';
@@ -223,16 +238,16 @@ export const CreatePostForm = ({ onPostCreated }) => {
           <div className="composer-field-wrap">
             {format === 'event' && <>
               <label className="form-label" htmlFor="event-title">Event title</label>
-              <input id="event-title" className="form-input content-title-input" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={140} required placeholder="Give your event a name" />
+              <input id="event-title" className="form-input content-title-input" value={title} onChange={(event) => { setTitle(event.target.value); markDraftEdited(); }} maxLength={140} required placeholder="Give your event a name" />
               <div className="event-fields-grid">
-                <div><label className="form-label" htmlFor="event-date">Date</label><input id="event-date" className="form-input" type="date" value={eventDate} onChange={(event) => setEventDate(event.target.value)} required /></div>
-                <div><label className="form-label" htmlFor="event-time">Time</label><input id="event-time" className="form-input" type="time" value={eventTime} onChange={(event) => setEventTime(event.target.value)} required /></div>
-                <div className="event-location-field"><label className="form-label" htmlFor="event-location">Location</label><div className="input-with-icon"><MapPin size={16} aria-hidden="true" /><input id="event-location" className="form-input" value={location} onChange={(event) => setLocation(event.target.value)} maxLength={180} required placeholder="Venue or online" /></div></div>
+                <div><label className="form-label" htmlFor="event-date">Date</label><input id="event-date" className="form-input" type="date" value={eventDate} onChange={(event) => { setEventDate(event.target.value); markDraftEdited(); }} required /></div>
+                <div><label className="form-label" htmlFor="event-time">Time</label><input id="event-time" className="form-input" type="time" value={eventTime} onChange={(event) => { setEventTime(event.target.value); markDraftEdited(); }} required /></div>
+                <div className="event-location-field"><label className="form-label" htmlFor="event-location">Location</label><div className="input-with-icon"><MapPin size={16} aria-hidden="true" /><input id="event-location" className="form-input" value={location} onChange={(event) => { setLocation(event.target.value); markDraftEdited(); }} maxLength={180} required placeholder="Venue or online" /></div></div>
               </div>
             </>}
             {format === 'article' && <>
               <label className="form-label" htmlFor="article-title">Article title</label>
-              <input id="article-title" className="form-input content-title-input" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} required placeholder="Write a clear, compelling headline" />
+              <input id="article-title" className="form-input content-title-input" value={title} onChange={(event) => { setTitle(event.target.value); markDraftEdited(); }} maxLength={180} required placeholder="Write a clear, compelling headline" />
             </>}
 
             <label htmlFor="post-content" className="sr-only">
@@ -250,7 +265,7 @@ export const CreatePostForm = ({ onPostCreated }) => {
                     ? 'Add a caption (optional)…'
                     : `What would you like to share, ${user?.full_name?.split(' ')[0] || user?.username || 'there'}?`}
               value={content}
-              onChange={(event) => setContent(event.target.value)}
+              onChange={(event) => { setContent(event.target.value); markDraftEdited(); }}
               maxLength={format === 'article' ? 20000 : 2000}
               required={format === 'post' || format === 'event' || format === 'article'}
             />
@@ -304,16 +319,16 @@ export const CreatePostForm = ({ onPostCreated }) => {
           {(isMediaPost || coverImage) && <progress className="upload-progress" value={progress} max="100" aria-label={`Upload progress ${progress}%`} />}
         </div>}
         {error && <div className="notice-card notice-card-error composer-feedback" role="alert"><AlertCircle size={17} aria-hidden="true" /> {error}</div>}
-        {lastResult && <div className={`notice-card ${published ? 'notice-card-success' : 'notice-card-warning'} composer-feedback`} role="status">
-          {published ? <CheckCircle2 size={18} aria-hidden="true" /> : <ShieldAlert size={18} aria-hidden="true" />}
+        {lastResult && <div className={`notice-card ${published || submittedForReview ? 'notice-card-success' : 'notice-card-warning'} composer-feedback`} role="status">
+          {published || submittedForReview ? <CheckCircle2 size={18} aria-hidden="true" /> : <ShieldAlert size={18} aria-hidden="true" />}
           <div>
-            <strong>{published ? 'Your content is live.' : submittedForReview ? 'Your content is waiting for human review.' : 'Your content was not published.'}</strong>
+            <strong>{getSubmissionFeedbackTitle(lastResult)}</strong>
             {showResultExplanation && <p>{resultExplanation}</p>}
           </div>
         </div>}
 
         <div className="composer-toolbar">
-          <button type="submit" className="btn btn-primary" disabled={loading || (isMediaPost && selectedMedia.length === 0)}>
+          <button type="submit" className="btn btn-primary" disabled={loading || !canSubmit}>
             <Send size={16} aria-hidden="true" /> {loading ? 'Publishing…' : format === 'event' ? 'Publish event' : format === 'article' ? 'Publish article' : 'Publish post'}
           </button>
         </div>

@@ -47,6 +47,14 @@ class AIPrediction(BaseModel):
     inference_timestamp: Optional[str] = None
     explanation: Optional[XAIExplanation] = None
 
+class HumanModerationDecision(BaseModel):
+    """Public/owner-safe representation of a human moderator decision."""
+    decision: Optional[str] = None  # "APPROVED", "BLOCKED", "FLAGGED_FOR_REVIEW", "MARKED_REVIEWED"
+    review_action: Optional[str] = None
+    reviewer_role: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    reviewed_at: Optional[str] = None
+
 class PostResponse(BaseModel):
     id: str
     author_id: str
@@ -64,6 +72,10 @@ class PostResponse(BaseModel):
     moderation_recommendation: Optional[str] = "Publish"  # "Publish", "Manual Review", "Block"
     moderation_status: str  # "APPROVED", "FLAGGED_FOR_REVIEW", "BLOCKED"
     moderation_explanation: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    human_decision: Optional[HumanModerationDecision] = None
+    admin_reviewed: Optional[bool] = None
+    appeal_requested_at: Optional[str] = None
     ai_prediction: Optional[AIPrediction] = None
     created_at: str
     edited_at: Optional[str] = None

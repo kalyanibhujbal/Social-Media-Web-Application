@@ -5,6 +5,7 @@ import { ModerationBadge } from '../moderation/ModerationBadge';
 import { ExplanationModal } from '../moderation/ExplanationModal';
 import { CommentSection } from '../comments/CommentSection';
 import { Avatar } from '../common/Avatar';
+import { getPostActionVisibility, getUserModerationSummary } from '../../utils/moderationDisplay';
 import {
   ThumbsUp, MessageSquare, Share2, Bookmark, CircleHelp, AlertCircle,
   ShieldCheck, Trash2, CalendarDays, MapPin, BookOpen,
@@ -16,8 +17,16 @@ const formatDate = (value) => {
   return Number.isNaN(date.getTime()) ? 'Date unavailable' : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
 };
 
-export const PostCard = ({ post: initialPost, onSavedStateChange, onOpenProfile, onOpenArticle, onPostUpdated }) => {
+export const PostCard = ({
+  post: initialPost,
+  onSavedStateChange,
+  onOpenProfile,
+  onOpenArticle,
+  onPostUpdated,
+  showApprovedStatus = false,
+}) => {
   const { user } = useContext(AuthContext);
+  const [prevInitialPost, setPrevInitialPost] = useState(initialPost);
   const [post, setPost] = useState(initialPost);
   const [showExplanation, setShowExplanation] = useState(false);
   const [showComments, setShowComments] = useState(false);
@@ -35,6 +44,11 @@ export const PostCard = ({ post: initialPost, onSavedStateChange, onOpenProfile,
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const [mediaItems, setMediaItems] = useState(post.media || []);
+  if (initialPost !== prevInitialPost) {
+    setPrevInitialPost(initialPost);
+    setPost(initialPost);
+    setMediaItems(initialPost.media || []);
+  }
   const [removingMedia, setRemovingMedia] = useState('');
   const [lightboxIndex, setLightboxIndex] = useState(null);
   const isLightboxOpen = lightboxIndex !== null;
@@ -58,8 +72,24 @@ export const PostCard = ({ post: initialPost, onSavedStateChange, onOpenProfile,
   const ruleIndicators = Array.isArray(prediction?.explanation?.top_words) ? prediction.explanation.top_words : [];
   const explanationAvailable = scoreEntries.length > 0 || ruleIndicators.length > 0;
   const explanationText = typeof post.moderation_explanation === 'string' ? post.moderation_explanation.trim() : '';
-  const showReviewStatus = isOwner && post.moderation_status && post.moderation_status !== 'APPROVED';
-  const showModerationExplanation = explanationText && !/no text was submitted|media is not analyzed by the moderation model/i.test(explanationText);
+  const ownerModeration = isOwner ? getUserModerationSummary(post) : null;
+  const actionVisibility = getPostActionVisibility(post, {
+    isOwner,
+    hasExplanationDetails: explanationAvailable,
+  });
+  const showReviewStatus = Boolean(
+    isOwner && post.moderation_status && (
+      post.moderation_status !== 'APPROVED'
+      || showApprovedStatus
+      || post.human_decision
+    ),
+  );
+  const showModerationExplanation = (
+    post.moderation_status === 'FLAGGED_FOR_REVIEW'
+    && !ownerModeration?.appealPending
+    && explanationText
+    && !/no text was submitted|media is not analyzed by the moderation model/i.test(explanationText)
+  );
   const visibleMedia = mediaItems.slice(0, 4);
   const hiddenMediaCount = Math.max(0, mediaItems.length - visibleMedia.length);
 
@@ -92,11 +122,14 @@ export const PostCard = ({ post: initialPost, onSavedStateChange, onOpenProfile,
     setAppealError('');
     setAppealMsg('');
     try {
-      await api.appealPost(post.id, appealReason.trim());
-      setAppealMsg('Your request was sent to the moderation review queue.');
+      const updated = await api.appealPost(post.id, appealReason.trim());
+      setPost(updated);
+      setAppealReason('');
       setShowAppealForm(false);
+      setAppealMsg('Your appeal has been submitted and is pending human review.');
+      onPostUpdated?.(updated);
     } catch (error) {
-      setAppealError(error.message || 'Your review request could not be submitted. Please try again.');
+      setAppealError(error.message || 'Your appeal could not be submitted. Please try again.');
     } finally {
       setAppealBusy(false);
     }
@@ -351,13 +384,58 @@ export const PostCard = ({ post: initialPost, onSavedStateChange, onOpenProfile,
 
       {post.content_type !== 'EVENT' && post.content_type !== 'ARTICLE' && post.content && <p className="post-content">{post.content}</p>}
 
-      {showReviewStatus && <section className="post-owner-review-status" aria-label="Your post review status">
-        {showModerationExplanation && <p>{explanationText}</p>}
+      {showReviewStatus && ownerModeration && <section className="post-owner-review-status" aria-label="Your post review status">
+        <div
+          className={`human-decision-block ${
+            ownerModeration.status === 'BLOCKED'
+              ? 'human-decision-block-rejected'
+              : ownerModeration.status === 'APPROVED'
+                ? 'human-decision-block-approved'
+                : 'human-decision-block-pending'
+          }`}
+        >
+          <div className="human-decision-heading">{ownerModeration.headline}</div>
+          {ownerModeration.status === 'BLOCKED' || ownerModeration.appealPending ? (
+            <>
+              <div className="human-decision-meta">{ownerModeration.detail}</div>
+              {ownerModeration.rejectionReason ? (
+                <div className="rejection-reason-box">
+                  <strong>{ownerModeration.appealPending ? 'Prior rejection reason:' : 'Rejection reason:'}</strong>{' '}
+                  {ownerModeration.rejectionReason}
+                </div>
+              ) : (
+                ownerModeration.status === 'BLOCKED' && (
+                  <div className="rejection-reason-legacy">{ownerModeration.detail}</div>
+                )
+              )}
+            </>
+          ) : (
+            <div className="human-decision-meta">{ownerModeration.detail}</div>
+          )}
+          {showModerationExplanation && <p className="human-decision-meta">{explanationText}</p>}
+          {ownerModeration.appealRequestedAt && (
+            <div className="human-decision-meta">Appeal submitted {formatDate(ownerModeration.appealRequestedAt)}</div>
+          )}
+          {ownerModeration.reviewedAt && (
+            <div className="human-decision-meta">Reviewed {formatDate(ownerModeration.reviewedAt)}</div>
+          )}
+        </div>
         <div className="post-moderation-actions">
-          {explanationAvailable && <button type="button" className="btn btn-quiet btn-sm" onClick={() => setShowExplanation(true)}>
-            <CircleHelp size={15} aria-hidden="true" /> View review details
-          </button>}
-          {isOwner && post.moderation_status !== 'APPROVED' && <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowAppealForm((shown) => !shown)}>Request human review</button>}
+          {actionVisibility.showReviewDetails && (
+            <button type="button" className="btn btn-quiet btn-sm" onClick={() => setShowExplanation(true)}>
+              <CircleHelp size={15} aria-hidden="true" /> View review details
+            </button>
+          )}
+          {actionVisibility.showSubmitAppeal && (
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => setShowAppealForm((shown) => !shown)}>
+              Submit appeal
+            </button>
+          )}
+          {actionVisibility.showAppealPendingStatus && (
+            <span className="status-pill status-review" role="status">
+              Appeal pending human review
+            </span>
+          )}
         </div>
       </section>}
 

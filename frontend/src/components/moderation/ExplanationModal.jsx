@@ -1,6 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import { Sparkles, X, Info } from 'lucide-react';
-import { formatConfidenceDisplay, isConfidenceAvailable } from '../../utils/moderationDisplay';
+import {
+  formatConfidenceDisplay,
+  getUserModerationSummary,
+  isConfidenceAvailable,
+} from '../../utils/moderationDisplay';
 
 const formatPercent = (value) => `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
 
@@ -42,18 +46,61 @@ export const ExplanationModal = ({ post, onClose }) => {
 
   if (!post) return null;
 
+  const summary = getUserModerationSummary(post);
+  const showHumanDecisionSection = Boolean(
+    post.moderation_status !== 'APPROVED' || post.human_decision || post.rejection_reason,
+  );
+
   return (
     <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-content explanation-modal" role="dialog" aria-modal="true" aria-labelledby="explanation-title" ref={dialogRef} tabIndex={-1}>
         <header className="modal-header">
-          <div><span className="eyebrow">MODERATION DETAILS</span><h2 className="modal-title" id="explanation-title"><Sparkles size={20} aria-hidden="true" /> Why was this flagged?</h2></div>
+          <div><span className="eyebrow">MODERATION DETAILS</span><h2 className="modal-title" id="explanation-title"><Sparkles size={20} aria-hidden="true" /> Moderation &amp; review summary</h2></div>
           <button ref={closeRef} type="button" onClick={onClose} className="modal-close" aria-label="Close moderation details"><X size={19} /></button>
         </header>
 
+        {showHumanDecisionSection && (
+          <section
+            className={`human-decision-block ${
+              summary.status === 'BLOCKED'
+                ? 'human-decision-block-rejected'
+                : summary.status === 'APPROVED'
+                  ? 'human-decision-block-approved'
+                  : 'human-decision-block-pending'
+            }`}
+            aria-label="Human moderation decision"
+            style={{ marginBottom: '1rem' }}
+          >
+            <div className="human-decision-heading">{summary.headline}</div>
+            <div className="human-decision-meta">
+              Status: <strong>{summary.statusLabel}</strong>
+              {summary.humanActionLabel ? ` · Action: ${summary.humanActionLabel}` : ''}
+              {summary.reviewedAt ? ` · Reviewed ${new Date(summary.reviewedAt).toLocaleString()}` : ''}
+            </div>
+            {summary.status === 'BLOCKED' || summary.appealPending ? (
+              <>
+                <div className="human-decision-meta">{summary.detail}</div>
+                {summary.rejectionReason ? (
+                  <div className="rejection-reason-box">
+                    <strong>{summary.appealPending ? 'Prior rejection reason:' : 'Rejection reason:'}</strong>{' '}
+                    {summary.rejectionReason}
+                  </div>
+                ) : (
+                  summary.status === 'BLOCKED' && (
+                    <div className="rejection-reason-legacy">{summary.detail}</div>
+                  )
+                )}
+              </>
+            ) : (
+              <div className="human-decision-meta">{summary.detail}</div>
+            )}
+          </section>
+        )}
+
         <div className="explanation-summary">
-          {(prediction?.label || prediction?.predicted_class) && <div><span className="field-label">Prediction</span><strong>{prediction.label || prediction.predicted_class}</strong></div>}
-          {prediction && <div><span className="field-label">Confidence</span><strong>{formatConfidenceDisplay(prediction, { languageSupported: post.language_supported, includeLevel: true })}</strong></div>}
-          {post.moderation_status && <div><span className="field-label">Content status</span><strong>{post.moderation_status.replaceAll('_', ' ')}</strong></div>}
+          {(prediction?.label || prediction?.predicted_class) && <div><span className="field-label">AI prediction</span><strong>{prediction.label || prediction.predicted_class}</strong></div>}
+          {prediction && <div><span className="field-label">AI confidence</span><strong>{formatConfidenceDisplay(prediction, { languageSupported: post.language_supported, includeLevel: true })}</strong></div>}
+          {post.moderation_status && <div><span className="field-label">Final content status</span><strong>{post.moderation_status.replaceAll('_', ' ')}</strong></div>}
         </div>
 
         {!isConfidenceAvailable(prediction, post.language_supported) ? (

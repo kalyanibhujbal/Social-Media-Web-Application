@@ -1,6 +1,6 @@
 import React from 'react';
 import { ModerationBadge } from '../moderation/ModerationBadge';
-import { formatConfidenceDisplay } from '../../utils/moderationDisplay';
+import { formatConfidenceDisplay, getUserModerationSummary } from '../../utils/moderationDisplay';
 
 export const UserCommentList = ({ comments }) => {
   if (!comments.length) {
@@ -18,28 +18,46 @@ export const UserCommentList = ({ comments }) => {
         <thead>
           <tr>
             <th scope="col">Comment</th>
-            <th scope="col">Prediction</th>
-            <th scope="col">Confidence</th>
+            <th scope="col">AI prediction</th>
+            <th scope="col">AI confidence</th>
             <th scope="col">Status</th>
+            <th scope="col">Decision &amp; reason</th>
             <th scope="col">Submitted</th>
           </tr>
         </thead>
         <tbody>
-          {comments.map((comment) => (
-            <tr key={comment.id}>
-              <td style={{ maxWidth: '280px' }}>{comment.content}</td>
-              <td>{comment.ai_prediction?.label || '—'}</td>
-              <td>
-                {formatConfidenceDisplay(comment.ai_prediction, { languageSupported: comment.language_supported })}
-              </td>
-              <td>
-                <ModerationBadge prediction={comment.ai_prediction} status={comment.moderation_status} />
-              </td>
-              <td className="admin-time-cell">
-                {new Date(comment.created_at).toLocaleString()}
-              </td>
-            </tr>
-          ))}
+          {comments.map((comment) => {
+            const summary = getUserModerationSummary(comment);
+            return (
+              <tr key={comment.id}>
+                <td style={{ maxWidth: '280px' }}>{comment.content}</td>
+                <td>{comment.ai_prediction?.label || '—'}</td>
+                <td>
+                  {formatConfidenceDisplay(comment.ai_prediction, { languageSupported: comment.language_supported })}
+                </td>
+                <td>
+                  <ModerationBadge prediction={comment.ai_prediction} status={comment.moderation_status} />
+                </td>
+                <td style={{ maxWidth: '280px' }}>
+                  <div className="human-decision-heading" style={{ fontSize: '0.8rem' }}>
+                    {summary.statusLabel}
+                  </div>
+                  {summary.status === 'BLOCKED' ? (
+                    summary.rejectionReason ? (
+                      <div className="table-reason-text">{summary.rejectionReason}</div>
+                    ) : (
+                      <div className="table-reason-legacy">{summary.detail}</div>
+                    )
+                  ) : (
+                    <div className="human-decision-meta">{summary.detail}</div>
+                  )}
+                </td>
+                <td className="admin-time-cell">
+                  {new Date(comment.created_at).toLocaleString()}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

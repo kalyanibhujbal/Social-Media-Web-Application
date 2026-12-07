@@ -11,12 +11,15 @@ async def update_human_review(
     review_action: str,
     content_type: str = "post",
     final_status: Optional[str] = None,
+    rejection_reason: Optional[str] = None,
 ) -> None:
-    """Record a human review without placing notes in the audit stream."""
+    """Record a human review without placing private reviewer identity in audit logs."""
     human_review = {
         "reviewed_by": reviewer_id,
         "reviewer_role": reviewer_role,
+        "decision": final_status,
         "review_action": review_action,
+        "rejection_reason": rejection_reason,
         "reviewed_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -37,6 +40,7 @@ async def update_human_review(
         for log in db_manager._collections.get("moderation_logs", []):
             matches = (
                 log.get("post_id") == post_id
+                or (log.get("content_id") == post_id and log.get("content_type", "post") == "post")
                 if content_type == "post"
                 else log.get("content_id") == post_id and log.get("content_type") == content_type
             )

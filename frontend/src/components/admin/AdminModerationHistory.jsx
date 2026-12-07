@@ -17,26 +17,39 @@ export const AdminModerationHistory = ({ history }) => {
             <th scope="col">Content ID</th>
             <th scope="col">AI label</th>
             <th scope="col">Confidence</th>
-            <th scope="col">Action</th>
-            <th scope="col">Human review</th>
+            <th scope="col">Final status</th>
+            <th scope="col">Human decision</th>
+            <th scope="col">Rejection reason</th>
           </tr>
         </thead>
         <tbody>
-          {history.map((row, idx) => (
-            <tr key={`${row.content_type}-${row.content_id}-${row.timestamp}-${idx}`}>
-              <td className="admin-time-cell">
-                {row.timestamp ? new Date(row.timestamp).toLocaleString() : '—'}
-              </td>
-              <td>{row.content_type || 'post'}</td>
-              <td className="admin-mono">{row.content_id?.slice(0, 8)}…</td>
-              <td>{row.ai_label}</td>
-              <td>{formatHistoryConfidence(row)}</td>
-              <td>{row.action_taken}</td>
-              <td>
-                {row.human_review?.review_action || '—'}
-              </td>
-            </tr>
-          ))}
+          {history.map((row, idx) => {
+            const hr = row.human_review;
+            const isAppealedPending = row.action_taken === 'FLAGGED_FOR_REVIEW'
+              && Boolean(row.appeal_requested_at || hr?.decision === 'BLOCKED');
+            const decisionLabel = hr
+              ? `${hr.decision || hr.review_action || 'Reviewed'}${hr.reviewer_role ? ` (${hr.reviewer_role})` : ''}`
+              : '—';
+            const decisionText = isAppealedPending && hr
+              ? `Prior: ${decisionLabel} · Appealed for re-review`
+              : decisionLabel;
+            const reasonText = hr?.rejection_reason
+              || (row.action_taken === 'BLOCKED' ? 'No rejection reason recorded (legacy)' : '—');
+            return (
+              <tr key={`${row.content_type}-${row.content_id}-${row.timestamp}-${idx}`}>
+                <td className="admin-time-cell">
+                  {row.timestamp ? new Date(row.timestamp).toLocaleString() : '—'}
+                </td>
+                <td>{row.content_type || 'post'}</td>
+                <td className="admin-mono">{row.content_id?.slice(0, 8)}…</td>
+                <td>{row.ai_label}</td>
+                <td>{formatHistoryConfidence(row)}</td>
+                <td>{row.action_taken}</td>
+                <td>{decisionText}</td>
+                <td className="privacy-request-details">{reasonText}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

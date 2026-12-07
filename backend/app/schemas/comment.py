@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from typing import Optional, List
-from app.schemas.post import AIPrediction
+from app.schemas.post import AIPrediction, HumanModerationDecision
 
 class CommentCreate(BaseModel):
     post_id: str = Field(..., description="Target post ID")
@@ -22,6 +22,9 @@ class CommentResponse(BaseModel):
     moderation_recommendation: Optional[str] = None
     moderation_status: str
     moderation_explanation: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    human_decision: Optional[HumanModerationDecision] = None
+    admin_reviewed: Optional[bool] = None
     ai_prediction: AIPrediction
     created_at: str
     like_count: int = 0

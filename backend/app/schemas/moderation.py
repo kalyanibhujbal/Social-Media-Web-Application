@@ -25,6 +25,7 @@ class AnalyzeResponse(BaseModel):
 class AdminReviewAction(BaseModel):
     action: str  # APPROVED, BLOCKED, FLAGGED_FOR_REVIEW, MARK_REVIEWED (+ aliases)
     confirm_action: bool = False
+    rejection_reason: Optional[str] = Field(None, max_length=500)
 
 class AuditLogResponse(BaseModel):
     id: str
