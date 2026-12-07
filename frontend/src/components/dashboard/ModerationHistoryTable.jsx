@@ -24,7 +24,7 @@ export const ModerationHistoryTable = ({ history }) => {
         <tbody>
           {history.map((entry, idx) => (
             <tr key={`${entry.content_type}-${entry.content_id}-${entry.timestamp}-${idx}`}>
-              <td style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
+              <td className="admin-time-cell">
                 {entry.timestamp ? new Date(entry.timestamp).toLocaleString() : '—'}
               </td>
               <td>{entry.content_type}</td>

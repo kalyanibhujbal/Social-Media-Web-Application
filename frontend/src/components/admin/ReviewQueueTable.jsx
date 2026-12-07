@@ -46,7 +46,7 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
 
   if (queue.length === 0) {
     return (
-      <div className="card" style={{ textAlign: 'center', color: '#94a3b8', padding: '2rem' }} role="status">
+      <div className="card admin-empty-state" role="status">
         Review queue is empty. No flagged or blocked content requires manual intervention.
       </div>
     );
@@ -55,23 +55,23 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
   return (
     <>
       <div className="card">
-        <h2 style={{ marginBottom: '1rem', color: '#f8fafc', fontSize: '1.1rem' }}>
+        <h2 className="admin-section-title">
           Manual review queue ({filteredQueue.length} of {queue.length})
         </h2>
-        {error && <p role="alert" style={{ color: '#f87171', marginBottom: '1rem' }}>{error}</p>}
+        {error && <div className="notice-card notice-card-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div>}
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', marginBottom: '1rem' }}>
-          <label>
+        <div className="admin-filters">
+          <label className="admin-filter-label">
             Content type
-            <select className="form-input" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}>
+            <select className="form-select compact-select" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}>
               <option value="all">All content</option>
               <option value="post">Posts</option>
               <option value="comment">Comments</option>
             </select>
           </label>
-          <label>
+          <label className="admin-filter-label">
             Moderation status
-            <select className="form-input" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+            <select className="form-select compact-select" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
               <option value="all">All statuses</option>
               <option value="FLAGGED_FOR_REVIEW">Flagged for review</option>
               <option value="BLOCKED">Blocked</option>
@@ -80,7 +80,7 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
         </div>
 
         {filteredQueue.length === 0 ? (
-          <p role="status" style={{ color: '#94a3b8' }}>No items match these filters.</p>
+          <p role="status" className="admin-muted">No items match these filters.</p>
         ) : (
 
         <div className="table-responsive" role="region" aria-label="Review queue table" tabIndex={0}>
@@ -102,13 +102,12 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
                 const itemKey = `${item.content_type}-${item.id}`;
                 return <tr key={itemKey}>
                   <td>{item.content_type}</td>
-                  <td style={{ maxWidth: '240px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <td className="admin-content-preview">
                     {item.content}
                   </td>
                   <td>
                     <span
                       className={`status-text-${(item.ai_prediction?.label || 'unknown').toLowerCase().replace(/\s+/g, '-')}`}
-                      style={{ fontWeight: 'bold' }}
                     >
                       {item.ai_prediction?.label || 'Unknown'}
                       {item.ai_prediction && ` (${isConfidenceAvailable(item.ai_prediction) ? formatConfidenceDisplay(item.ai_prediction) : 'Confidence unavailable'})`}
@@ -120,50 +119,45 @@ export const ReviewQueueTable = ({ queue, onReviewed }) => {
                       {item.moderation_status}
                     </span>
                   </td>
-                  <td>{item.created_at ? new Date(item.created_at).toLocaleString() : '—'}</td>
+                  <td className="admin-time-cell">{item.created_at ? new Date(item.created_at).toLocaleString() : '—'}</td>
                   <td>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                    <div className="admin-table-actions">
                       <button
                         type="button"
-                        className="btn btn-secondary"
+                        className="btn btn-secondary admin-table-btn"
                         onClick={() => setInspectItem({ id: item.id, content_type: item.content_type })}
-                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
                       >
                         Inspect
                       </button>
                       <button
                         type="button"
-                        className="btn btn-success"
+                        className="btn btn-success admin-table-btn"
                         onClick={() => handleAction(item, 'APPROVED')}
                         disabled={loadingId === itemKey}
-                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
                       >
                         Approve
                       </button>
                       <button
                         type="button"
-                        className="btn btn-danger"
+                        className="btn btn-danger admin-table-btn"
                         onClick={() => handleAction(item, 'REJECT')}
                         disabled={loadingId === itemKey}
-                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
                       >
                         Reject
                       </button>
                       <button
                         type="button"
-                        className="btn btn-secondary"
+                        className="btn btn-secondary admin-table-btn"
                         onClick={() => handleAction(item, 'FLAG')}
                         disabled={loadingId === itemKey}
-                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
                       >
                         Flag
                       </button>
                       <button
                         type="button"
-                        className="btn btn-secondary"
+                        className="btn btn-secondary admin-table-btn"
                         onClick={() => handleAction(item, 'MARK_REVIEWED')}
                         disabled={loadingId === itemKey}
-                        style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
                       >
                         Mark reviewed
                       </button>

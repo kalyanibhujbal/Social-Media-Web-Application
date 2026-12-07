@@ -5,7 +5,7 @@ import { formatConfidenceDisplay } from '../../utils/moderationDisplay';
 export const UserCommentList = ({ comments }) => {
   if (!comments.length) {
     return (
-      <p style={{ color: '#94a3b8' }} role="status">
+      <p className="admin-muted" role="status">
         You have not submitted any comments yet.
       </p>
     );
@@ -35,7 +35,7 @@ export const UserCommentList = ({ comments }) => {
               <td>
                 <ModerationBadge prediction={comment.ai_prediction} status={comment.moderation_status} />
               </td>
-              <td style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
+              <td className="admin-time-cell">
                 {new Date(comment.created_at).toLocaleString()}
               </td>
             </tr>

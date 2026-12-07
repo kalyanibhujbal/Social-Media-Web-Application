@@ -3,7 +3,7 @@ import { formatHistoryConfidence } from '../../utils/moderationDisplay';
 
 export const AdminModerationHistory = ({ history }) => {
   if (!history.length) {
-    return <p style={{ color: '#94a3b8' }} role="status">No moderation history recorded yet.</p>;
+    return <p className="admin-muted" role="status">No moderation history recorded yet.</p>;
   }
 
   return (
@@ -24,15 +24,15 @@ export const AdminModerationHistory = ({ history }) => {
         <tbody>
           {history.map((row, idx) => (
             <tr key={`${row.content_type}-${row.content_id}-${row.timestamp}-${idx}`}>
-              <td style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
+              <td className="admin-time-cell">
                 {row.timestamp ? new Date(row.timestamp).toLocaleString() : '—'}
               </td>
               <td>{row.content_type || 'post'}</td>
-              <td style={{ fontSize: '0.75rem', fontFamily: 'monospace' }}>{row.content_id?.slice(0, 8)}…</td>
+              <td className="admin-mono">{row.content_id?.slice(0, 8)}…</td>
               <td>{row.ai_label}</td>
               <td>{formatHistoryConfidence(row)}</td>
               <td>{row.action_taken}</td>
-              <td style={{ fontSize: '0.85rem' }}>
+              <td>
                 {row.human_review?.review_action || '—'}
               </td>
             </tr>

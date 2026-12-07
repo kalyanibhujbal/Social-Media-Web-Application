@@ -89,44 +89,44 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
       }}
     >
       <div ref={dialogRef} tabIndex={-1} className="card modal-content" style={{ maxWidth: '640px', width: '100%', margin: '2rem auto' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <h2 id="content-review-title" style={{ fontSize: '1.1rem', color: '#f8fafc' }}>
+        <div className="modal-header" style={{ marginBottom: '1rem' }}>
+          <h2 id="content-review-title" className="admin-section-title" style={{ margin: 0 }}>
             Content review
           </h2>
-          <button type="button" className="btn btn-secondary" onClick={onClose} aria-label="Close review panel">
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onClose} aria-label="Close review panel">
             Close
           </button>
         </div>
 
         <p id="content-review-summary" className="sr-only">Inspect the selected {contentType} and record a moderation decision.</p>
 
-        {loading && <p style={{ color: '#94a3b8' }}>Loading content…</p>}
-        {error && <p style={{ color: '#f87171' }} role="alert">{error}</p>}
+        {loading && <p className="admin-muted">Loading content…</p>}
+        {error && <div className="notice-card notice-card-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div>}
 
         {post && (
           <div>
-            <dl style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: '0.5rem', fontSize: '0.9rem' }}>
-              <dt style={{ color: '#94a3b8' }}>Content type</dt>
+            <dl className="admin-dl">
+              <dt>Content type</dt>
               <dd>{contentType}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Content</dt>
-              <dd style={{ color: '#e2e8f0', whiteSpace: 'pre-wrap' }}>{post.content}</dd>
+              <dt>Content</dt>
+              <dd className="admin-content-body">{post.content}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Prediction</dt>
+              <dt>Prediction</dt>
               <dd>{post.ai_prediction?.label}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Confidence</dt>
+              <dt>Confidence</dt>
               <dd>
                 {formatConfidenceDisplay(post.ai_prediction, { includeLevel: true })}
               </dd>
 
-              <dt style={{ color: '#94a3b8' }}>Model explanation</dt>
+              <dt>Model explanation</dt>
               <dd>
                 {post.ai_prediction?.explanation ? (
                   <>
                     <span>{post.ai_prediction.explanation.method || 'Model attribution'}</span>
                     {post.ai_prediction.explanation.top_words?.length > 0 && (
-                      <ul>
+                      <ul style={{ margin: '0.35rem 0 0', paddingLeft: '1.1rem' }}>
                         {post.ai_prediction.explanation.top_words.map((item, index) => (
                           <li key={`${item.word}-${index}`}>{item.word}: {item.matched_rule || 'Keyword rule'}</li>
                         ))}
@@ -136,28 +136,28 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
                 ) : '—'}
               </dd>
 
-              <dt style={{ color: '#94a3b8' }}>Moderation explanation</dt>
+              <dt>Moderation explanation</dt>
               <dd>{post.moderation_explanation || '—'}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Recommendation</dt>
+              <dt>Recommendation</dt>
               <dd>{post.moderation_recommendation || '—'}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Final status</dt>
+              <dt>Final status</dt>
               <dd>{post.moderation_status}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Timestamp</dt>
+              <dt>Timestamp</dt>
               <dd>{new Date(post.created_at).toLocaleString()}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Inference time</dt>
+              <dt>Inference time</dt>
               <dd>{post.ai_prediction?.inference_timestamp ? new Date(post.ai_prediction.inference_timestamp).toLocaleString() : '—'}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Model version</dt>
+              <dt>Model version</dt>
               <dd>
                 {post.ai_prediction?.model_name || '—'} v{post.ai_prediction?.model_version || '—'}
               </dd>
             </dl>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '1rem' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '1.25rem' }}>
               <button type="button" className="btn btn-success" disabled={actionLoading} onClick={() => runAction('APPROVED')}>
                 Approve
               </button>

@@ -47,7 +47,7 @@ export const Dashboard = () => {
   if (!user) {
     return (
       <main id="main-content" className="container" style={{ paddingTop: '3rem', textAlign: 'center' }}>
-        <p style={{ color: '#f87171' }}>Please log in to access your user dashboard.</p>
+        <p className="admin-error-text">Please log in to access your user dashboard.</p>
       </main>
     );
   }

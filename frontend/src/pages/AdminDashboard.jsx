@@ -83,10 +83,10 @@ export const AdminDashboard = () => {
 
   if (!canModerate) {
     return (
-      <main id="main-content" className="container" style={{ paddingTop: '3rem', textAlign: 'center' }}>
-        <div className="card" style={{ maxWidth: '500px', margin: '0 auto', border: '1px solid #ef4444' }}>
-          <h2 style={{ color: '#f87171', marginBottom: '0.5rem' }}>403 Forbidden</h2>
-          <p style={{ color: '#94a3b8' }}>Administrative credentials required.</p>
+      <main id="main-content" className="container admin-portal" style={{ textAlign: 'center' }}>
+        <div className="card admin-forbidden-card">
+          <h2 className="admin-forbidden-title">403 Forbidden</h2>
+          <p className="admin-muted" style={{ marginBottom: 0 }}>Administrative credentials required.</p>
         </div>
       </main>
     );
@@ -105,11 +105,11 @@ export const AdminDashboard = () => {
   ];
 
   return (
-    <main id="main-content" className="container" style={{ paddingTop: '2rem' }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
+    <main id="main-content" className="container admin-portal">
+      <header className="admin-header">
         <div>
-          <h1 style={{ fontSize: '1.75rem', color: '#f8fafc' }}>{isAdmin ? 'Admin moderation portal' : 'Moderator review workspace'}</h1>
-          <p style={{ color: '#94a3b8', fontSize: '0.85rem' }}>
+          <h1 className="admin-title">{isAdmin ? 'Admin moderation portal' : 'Moderator review workspace'}</h1>
+          <p className="admin-subtitle">
             {isAdmin ? 'Analytics, review queue, audit trail, and reports from live system data' : 'Review flagged posts and comments assigned to the moderation queue.'}
           </p>
         </div>
@@ -118,7 +118,7 @@ export const AdminDashboard = () => {
         </button>
       </header>
 
-      <nav aria-label="Moderation sections" style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '1.25rem' }}>
+      <nav aria-label="Moderation sections" className="admin-tabs">
         {tabs.filter(([id]) => isAdmin || id === 'review' || id === 'history').map(([id, label]) => (
           <button
             key={id}
@@ -132,11 +132,11 @@ export const AdminDashboard = () => {
         ))}
       </nav>
 
-      {loadError && <p style={{ color: '#f87171' }} role="alert">{loadError}</p>}
-      {loading && <p style={{ color: '#94a3b8' }} role="status">Loading moderation records…</p>}
+      {loadError && <div className="notice-card notice-card-error" style={{ marginBottom: '1rem' }} role="alert">{loadError}</div>}
+      {loading && <p className="admin-muted" role="status">Loading moderation records…</p>}
 
       {!loading && isAdmin && noData && (
-        <div className="card" style={{ padding: '2rem', textAlign: 'center', color: '#94a3b8', marginBottom: '1.5rem' }} role="status">
+        <div className="card admin-empty-state" role="status">
           No moderation data available yet.
         </div>
       )}
@@ -144,8 +144,8 @@ export const AdminDashboard = () => {
       {!loading && isAdmin && activeTab === 'overview' && analytics && !noData && (
         <>
           <AnalyticsCards analytics={analytics} />
-          <div className="card" style={{ padding: '1.25rem', marginBottom: '1.5rem' }}>
-            <h2 style={{ fontSize: '1.1rem', color: '#f8fafc', marginBottom: '1rem' }}>Confidence distribution</h2>
+          <div className="card">
+            <h2 className="admin-section-title">Confidence distribution</h2>
             <ConfidenceDistribution buckets={analytics.confidence_distribution} />
           </div>
         </>
@@ -156,16 +156,16 @@ export const AdminDashboard = () => {
       )}
 
       {!loading && (!isAdmin && activeTab === 'overview' || activeTab === 'history') && (
-        <div className="card" style={{ padding: '1rem' }}>
-          <h2 style={{ fontSize: '1.1rem', marginBottom: '1rem', color: '#f8fafc' }}>Moderation history</h2>
+        <div className="card">
+          <h2 className="admin-section-title">Moderation history</h2>
           <AdminModerationHistory history={modHistory} />
         </div>
       )}
 
       {!loading && isAdmin && activeTab === 'users' && (
-        <div className="card" style={{ padding: '1rem' }}>
-          <h2 style={{ fontSize: '1.1rem', marginBottom: '0.5rem', color: '#f8fafc' }}>User management</h2>
-          <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1rem' }}>
+        <div className="card">
+          <h2 className="admin-section-title" style={{ marginBottom: '0.5rem' }}>User management</h2>
+          <p className="admin-section-desc">
             Minimal account view — email and credentials are not shown.
           </p>
           <UserManagementTable users={users} currentUserId={user.id} onUpdate={async (userId, updates) => {
@@ -176,35 +176,35 @@ export const AdminDashboard = () => {
         </div>
       )}
 
-      {!loading && activeTab === 'audit' && <AuditLogTable logs={logs} />}
+      {!loading && isAdmin && activeTab === 'audit' && <AuditLogTable logs={logs} />}
 
-      {!loading && activeTab === 'privacy-requests' && (
-        <section className="card" style={{ padding: '1rem' }}>
-          <h2 style={{ fontSize: '1.1rem', marginBottom: '0.75rem', color: '#f8fafc' }}>Privacy & grievance requests</h2>
-          <p style={{ color: '#94a3b8', marginBottom: '1rem' }}>Only authorized administrators can access request details. Avoid copying sensitive information into other records.</p>
+      {!loading && isAdmin && activeTab === 'privacy-requests' && (
+        <section className="card">
+          <h2 className="admin-section-title">Privacy & grievance requests</h2>
+          <p className="admin-section-desc">Only authorized administrators can access request details. Avoid copying sensitive information into other records.</p>
           <PrivacyRequestQueue requests={privacyRequests} onChanged={loadAdminData} />
         </section>
       )}
 
-      {!loading && activeTab === 'reports' && (
-        <div className="card" style={{ padding: '1.25rem' }}>
-          <h2 style={{ fontSize: '1.1rem', color: '#f8fafc', marginBottom: '1rem' }}>System reports</h2>
-          <p style={{ color: '#94a3b8', fontSize: '0.9rem', marginBottom: '1rem' }}>
+      {!loading && isAdmin && activeTab === 'reports' && (
+        <div className="card">
+          <h2 className="admin-section-title">System reports</h2>
+          <p className="admin-section-desc">
             Reports are generated from current database totals and evaluation files only — no fabricated metrics.
           </p>
           <button type="button" className="btn btn-secondary" onClick={handleGenerateReport}>
             Generate system report
           </button>
-          {reportError && <p role="alert" style={{ color: '#f87171', marginTop: '0.75rem' }}>{reportError}</p>}
+          {reportError && <div className="notice-card notice-card-error" role="alert" style={{ marginTop: '0.75rem' }}>{reportError}</div>}
           {report && (
             <div style={{ marginTop: '1rem' }}>
-              <h3 style={{ fontSize: '0.95rem', color: '#34d399', marginBottom: '0.5rem' }}>{report.report_title}</h3>
-              <p role="status" style={{ color: '#cbd5e1', marginBottom: '0.75rem' }}>Report generated from current database records.</p>
+              <h3 className="admin-report-title">{report.report_title}</h3>
+              <p role="status" className="admin-report-status">Report generated from current database records.</p>
               <button type="button" className="btn btn-secondary" onClick={downloadReport} style={{ marginBottom: '0.75rem' }}>
                 Download JSON report
               </button>
               <pre
-                style={{ background: '#0f172a', padding: '1rem', borderRadius: '6px', fontSize: '0.8rem', color: '#34d399', overflowX: 'auto' }}
+                className="admin-report-pre"
                 aria-label="Generated report JSON"
               >
                 {JSON.stringify(report, null, 2)}

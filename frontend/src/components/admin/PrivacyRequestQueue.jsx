@@ -22,10 +22,10 @@ export const PrivacyRequestQueue = ({ requests, onChanged }) => {
     }
   };
 
-  if (!requests.length) return <p role="status">No privacy requests submitted.</p>;
+  if (!requests.length) return <p className="admin-muted" role="status">No privacy requests submitted.</p>;
   return (
     <div className="table-responsive" role="region" aria-label="Privacy requests" tabIndex={0}>
-      {error && <p role="alert">{error}</p>}
+      {error && <div className="notice-card notice-card-error" role="alert" style={{ marginBottom: '0.75rem' }}>{error}</div>}
       <table className="table">
         <caption className="sr-only">Privacy and grievance requests. Account references are pseudonymous IDs.</caption>
         <thead><tr>
