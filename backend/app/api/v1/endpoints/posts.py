@@ -1,9 +1,12 @@
+import asyncio
+import hashlib
+import json
 import uuid
 from datetime import date, datetime, time, timezone
 from pathlib import Path
-from fastapi import APIRouter, Depends, File, Form, HTTPException, status, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, status, Query, Request, UploadFile
 from fastapi.responses import FileResponse
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
 from app.schemas.post import PostCreate, PostResponse
 from app.schemas.moderation import AppealRequest
@@ -13,10 +16,11 @@ from app.services.preprocessing import TextPreprocessor
 from app.services.lang_detect import LanguageDetector
 from app.services.model_inference import inference_service
 from app.services.xai_engine import xai_engine
-from app.services.moderation_engine import moderation_engine
+from app.services.moderation_engine import PUBLIC_MODERATION_REDACTED_FIELDS, moderation_engine
 from app.services.audit_logger import audit_logger
 from app.core.database import db_manager
 from app.middleware.rate_limit import rate_limit_check
+from app.services.appeal_service import submit_content_appeal
 from app.services.notifications import create_notification, content_notification_section
 from app.services.social_access import can_view_post, visible_author_ids
 from app.services.media_storage import (
@@ -29,6 +33,64 @@ from app.services.media_storage import (
 
 router = APIRouter()
 
+_IDEMPOTENCY_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+def _get_idempotency_lock(author_id: str, key: str) -> asyncio.Lock:
+    if len(_IDEMPOTENCY_LOCKS) > 1024:
+        for existing_key, lock in list(_IDEMPOTENCY_LOCKS.items()):
+            if not lock.locked():
+                _IDEMPOTENCY_LOCKS.pop(existing_key, None)
+            if len(_IDEMPOTENCY_LOCKS) <= 512:
+                break
+    return _IDEMPOTENCY_LOCKS.setdefault((author_id, key), asyncio.Lock())
+
+
+def _normalize_idempotency_key(raw_key: str | None) -> str | None:
+    if raw_key is None or not isinstance(raw_key, str):
+        return None
+    cleaned = raw_key.strip()
+    if not cleaned or len(cleaned) > 128 or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Idempotency-Key header.",
+        )
+    return cleaned
+
+
+def _request_fingerprint(kind: str, payload: dict) -> str:
+    encoded = json.dumps({"kind": kind, "payload": payload}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+async def _find_idempotent_post(author_id: str, key: str) -> dict | None:
+    if db_manager.use_mongo and db_manager.db is not None:
+        return await db_manager.db["posts"].find_one({"author_id": author_id, "idempotency_key": key})
+    return next(
+        (
+            row for row in db_manager._collections.get("posts", [])
+            if row.get("author_id") == author_id and row.get("idempotency_key") == key
+        ),
+        None,
+    )
+
+
+async def _run_idempotent_post(author_id: str, raw_key: str | None, kind: str, payload: dict, creator):
+    key = _normalize_idempotency_key(raw_key)
+    if key is None:
+        return await creator(None, None)
+    fingerprint = _request_fingerprint(kind, payload)
+    async with _get_idempotency_lock(author_id, key):
+        existing = await _find_idempotent_post(author_id, key)
+        if existing is not None:
+            if existing.get("idempotency_fingerprint") != fingerprint:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Idempotency-Key has already been used for a different submission.",
+                )
+            return PostResponse(**existing)
+        return await creator(key, fingerprint)
+
 
 def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
     if not text.strip():
@@ -39,43 +101,62 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
             "language_notice": None,
             "moderation_recommendation": "Publish",
             "moderation_status": "APPROVED",
+            "decision_source": None,
             "moderation_explanation": "No text was submitted. Media is not analyzed by the moderation model.",
+            "rejection_reason": None,
+            "automated_decision": None,
             "ai_prediction": None,
             "detected_language": "und",
         }
 
     sanitized_text = InputSanitizer.sanitize_text(text)
     preproc = TextPreprocessor.process(sanitized_text)
-    lang = LanguageDetector.detect_language(preproc["model_text"])
+    lang = LanguageDetector.verify_chunks_language(
+        sanitized_text,
+        LanguageDetector.detect_language(sanitized_text),
+    )
     model_text = preproc["model_text"]
-    text_chunks = [model_text]
-    if classify_all_text and len(model_text) > 512:
-        text_chunks = []
-        remaining_text = model_text
-        while len(remaining_text) > 512:
-            split_at = remaining_text.rfind(" ", 0, 513)
-            if split_at <= 0:
-                split_at = 512
-            text_chunks.append(remaining_text[:split_at].strip())
-            remaining_text = remaining_text[split_at:].strip()
-        if remaining_text:
-            text_chunks.append(remaining_text)
+    if not lang.get("is_supported", True):
+        prediction = inference_service.unsupported_language_result(lang)
+        xai_res = xai_engine.explain(
+            text="",
+            label=prediction["predicted_class"],
+            probabilities=prediction["probabilities"],
+            is_fallback=False,
+        )
+    else:
+        text_chunks = [model_text]
+        if classify_all_text and len(model_text) > 512:
+            text_chunks = []
+            remaining_text = model_text
+            while len(remaining_text) > 512:
+                split_at = remaining_text.rfind(" ", 0, 513)
+                if split_at <= 0:
+                    split_at = 512
+                text_chunks.append(remaining_text[:split_at].strip())
+                remaining_text = remaining_text[split_at:].strip()
+            if remaining_text:
+                text_chunks.append(remaining_text)
 
-    predictions = [(chunk, inference_service.predict(chunk)) for chunk in text_chunks]
-    severity = {"Normal": 0, "Offensive": 1, "Hate Speech": 2}
-    explanation_text, prediction = max(
-        predictions,
-        key=lambda item: (
-            severity.get(item[1].get("predicted_class", item[1].get("label")), 0),
-            item[1].get("confidence", 0),
-        ),
-    )
-    xai_res = xai_engine.explain(
-        text=explanation_text,
-        label=prediction["predicted_class"],
-        probabilities=prediction["probabilities"],
-    )
+        predictions = [(chunk, inference_service.predict(chunk)) for chunk in text_chunks]
+        severity = {"Normal": 0, "Uncertain": 1, "Offensive": 2, "Hate Speech": 3}
+        explanation_text, prediction = max(
+            predictions,
+            key=lambda item: (
+                severity.get(item[1].get("predicted_class", item[1].get("label")), 0),
+                item[1].get("confidence", 0),
+            ),
+        )
+        xai_res = xai_engine.explain(
+            text=explanation_text,
+            label=prediction["predicted_class"],
+            probabilities=prediction["probabilities"],
+            is_fallback=prediction.get("is_fallback", False),
+        )
     mod_res = moderation_engine.process_moderation(prediction, lang_info=lang)
+    decision_source = mod_res.get("decision_source") or (
+        "HUMAN_REQUIRED" if mod_res["final_status"] == "FLAGGED_FOR_REVIEW" else "AUTOMATIC"
+    )
     return {
         "content": sanitized_text,
         "language": lang["code"],
@@ -83,7 +164,10 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
         "language_notice": lang.get("notice"),
         "moderation_recommendation": mod_res["recommendation"],
         "moderation_status": mod_res["final_status"],
+        "decision_source": decision_source,
         "moderation_explanation": mod_res["user_explanation"],
+        "rejection_reason": mod_res.get("rejection_reason"),
+        "automated_decision": mod_res.get("automated_decision"),
         "ai_prediction": {
             "label": prediction["predicted_class"],
             "predicted_class": prediction["predicted_class"],
@@ -91,6 +175,13 @@ def _moderate_text(text: str, *, classify_all_text: bool = False) -> dict:
             "confidence_level": prediction["confidence_level"],
             "probabilities": prediction["probabilities"],
             "is_low_confidence": prediction["is_low_confidence"],
+            "confidence_available": prediction.get("confidence_available", True),
+            "is_fallback": prediction.get("is_fallback", False),
+            "prediction_source": prediction.get("prediction_source"),
+            "uncertainty_reason": prediction.get("uncertainty_reason"),
+            "scores_calibrated": prediction.get("scores_calibrated", False),
+            "score_disclaimer": prediction.get("score_disclaimer"),
+            "raw_toxicity_scores": prediction.get("raw_toxicity_scores"),
             "model_name": prediction["model_name"],
             "model_version": prediction["model_version"],
             "inference_timestamp": prediction["inference_timestamp"],
@@ -129,7 +220,11 @@ def _build_post(
         "language_notice": moderation["language_notice"],
         "moderation_recommendation": moderation["moderation_recommendation"],
         "moderation_status": moderation["moderation_status"],
+        "decision_source": moderation.get("decision_source"),
         "moderation_explanation": moderation["moderation_explanation"],
+        "rejection_reason": moderation.get("rejection_reason"),
+        "automated_decision": moderation.get("automated_decision"),
+        "admin_reviewed": False,
         "ai_prediction": moderation["ai_prediction"],
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -234,6 +329,8 @@ async def _save_post(post_doc: dict, current_user: dict) -> None:
                 "confidence": post_doc["ai_prediction"]["confidence"],
                 "recommendation": post_doc["moderation_recommendation"],
                 "action_taken": post_doc["moderation_status"],
+                "decision_source": post_doc.get("decision_source"),
+                "automated_decision": post_doc.get("automated_decision"),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
     else:
@@ -248,6 +345,8 @@ async def _save_post(post_doc: dict, current_user: dict) -> None:
                 "confidence": post_doc["ai_prediction"]["confidence"],
                 "recommendation": post_doc["moderation_recommendation"],
                 "action_taken": post_doc["moderation_status"],
+                "decision_source": post_doc.get("decision_source"),
+                "automated_decision": post_doc.get("automated_decision"),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
 
@@ -257,7 +356,7 @@ async def _save_post(post_doc: dict, current_user: dict) -> None:
         actor_role=current_user["role"],
         event_type=f"{content_type}_CREATED",
         resource_id=post_doc["id"],
-        details=f"{content_type.title()} created. Moderation status: {post_doc['moderation_status']}.",
+        details=f"{content_type.title()} created. Moderation status: {post_doc['moderation_status']} ({post_doc.get('decision_source')}).",
     )
     if post_doc["moderation_status"] != "APPROVED":
         await create_notification(
@@ -323,27 +422,49 @@ async def _post_responses(posts: list[dict], current_user: dict | None) -> list[
         if current_user and row.get("user_id") == current_user["id"]:
             liked_ids.add(row["post_id"])
     saved_ids = {row["post_id"] for row in saved}
-    return [PostResponse(**{
-        **post,
-        "like_count": like_counts.get(post["id"], 0),
-        "liked_by_me": post["id"] in liked_ids,
-        "saved_by_me": post["id"] in saved_ids,
-    }) for post in posts]
+    viewer_id = current_user.get("id") if current_user else None
+    responses = []
+    for post in posts:
+        is_owner = bool(viewer_id and post.get("author_id") == viewer_id)
+        payload = {
+            **post,
+            "like_count": like_counts.get(post["id"], 0),
+            "liked_by_me": post["id"] in liked_ids,
+            "saved_by_me": post["id"] in saved_ids,
+        }
+        if not is_owner:
+            payload.update(PUBLIC_MODERATION_REDACTED_FIELDS)
+        responses.append(PostResponse(**payload))
+    return responses
 
 @router.post("", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
 async def create_post(
     post_in: PostCreate,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     if not InputSanitizer.validate_length(post_in.content, max_length=2000):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Post content length must be between 1 and 2000 characters."
         )
-    moderation = _moderate_text(post_in.content)
-    post_doc = _build_post(current_user, moderation["content"], moderation)
-    await _save_post(post_doc, current_user)
-    return PostResponse(**post_doc)
+
+    async def _create(key: str | None, fingerprint: str | None) -> PostResponse:
+        moderation = _moderate_text(post_in.content)
+        post_doc = _build_post(current_user, moderation["content"], moderation)
+        if key is not None:
+            post_doc["idempotency_key"] = key
+            post_doc["idempotency_fingerprint"] = fingerprint
+        await _save_post(post_doc, current_user)
+        return PostResponse(**post_doc)
+
+    return await _run_idempotent_post(
+        current_user["id"],
+        idempotency_key,
+        "POST",
+        {"content": post_in.content},
+        _create,
+    )
 
 
 @router.post("/media", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
@@ -352,6 +473,7 @@ async def create_media_post(
     caption: str = Form(""),
     files: list[UploadFile] = File(...),
     current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     client_ip = request.client.host if request.client else "unknown"
     rate_limit_check(client_ip, max_requests=10, window_seconds=60)
@@ -362,24 +484,39 @@ async def create_media_post(
     if len(caption) > 2000:
         raise HTTPException(status_code=400, detail="Captions cannot exceed 2,000 characters.")
 
-    media_items: list[dict] = []
-    saved = False
-    try:
-        for upload in files:
-            media_items.append(await store_upload(upload))
-        moderation = _moderate_text(caption)
-        post_doc = _build_post(
-            current_user,
-            moderation["content"],
-            moderation,
-            media=media_items,
-        )
-        await _save_post(post_doc, current_user)
-        saved = True
-        return PostResponse(**post_doc)
-    finally:
-        if not saved:
-            delete_media_files(media_items)
+    async def _create(key: str | None, fingerprint: str | None) -> PostResponse:
+        media_items: list[dict] = []
+        saved = False
+        try:
+            for upload in files:
+                media_items.append(await store_upload(upload))
+            moderation = _moderate_text(caption)
+            post_doc = _build_post(
+                current_user,
+                moderation["content"],
+                moderation,
+                media=media_items,
+            )
+            if key is not None:
+                post_doc["idempotency_key"] = key
+                post_doc["idempotency_fingerprint"] = fingerprint
+            await _save_post(post_doc, current_user)
+            saved = True
+            return PostResponse(**post_doc)
+        finally:
+            if not saved:
+                delete_media_files(media_items)
+
+    return await _run_idempotent_post(
+        current_user["id"],
+        idempotency_key,
+        "MEDIA",
+        {
+            "caption": caption,
+            "files": [[u.filename or "", u.content_type or "", getattr(u, "size", None)] for u in files],
+        },
+        _create,
+    )
 
 
 @router.post("/events", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
@@ -392,6 +529,7 @@ async def create_event(
     location: str = Form(..., min_length=1, max_length=180),
     cover_image: UploadFile | None = File(None),
     current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     client_ip = request.client.host if request.client else "unknown"
     rate_limit_check(client_ip, max_requests=10, window_seconds=60)
@@ -400,33 +538,53 @@ async def create_event(
     if not InputSanitizer.validate_length(location, max_length=180):
         raise HTTPException(status_code=400, detail="Enter an event location of up to 180 characters.")
 
-    safe_title = InputSanitizer.sanitize_text(title)
-    safe_description = InputSanitizer.sanitize_text(description)
-    media_items: list[dict] = []
-    saved = False
-    try:
-        if cover_image and cover_image.filename:
-            media_items.append(await store_upload(cover_image, expected_type="image"))
-        moderation = _moderate_text(f"{safe_title}\n{safe_description}")
-        post_doc = _build_post(
-            current_user,
-            safe_description,
-            moderation,
-            content_type="EVENT",
-            media=media_items,
-            event={
-                "title": safe_title,
-                "event_date": event_date.isoformat(),
-                "event_time": event_time.strftime("%H:%M"),
-                "location": InputSanitizer.sanitize_text(location),
-            },
-        )
-        await _save_post(post_doc, current_user)
-        saved = True
-        return PostResponse(**post_doc)
-    finally:
-        if not saved:
-            delete_media_files(media_items)
+    async def _create(key: str | None, fingerprint: str | None) -> PostResponse:
+        safe_title = InputSanitizer.sanitize_text(title)
+        safe_description = InputSanitizer.sanitize_text(description)
+        media_items: list[dict] = []
+        saved = False
+        try:
+            if cover_image and cover_image.filename:
+                media_items.append(await store_upload(cover_image, expected_type="image"))
+            moderation = _moderate_text(f"{safe_title}\n{safe_description}")
+            post_doc = _build_post(
+                current_user,
+                safe_description,
+                moderation,
+                content_type="EVENT",
+                media=media_items,
+                event={
+                    "title": safe_title,
+                    "event_date": event_date.isoformat(),
+                    "event_time": event_time.strftime("%H:%M"),
+                    "location": InputSanitizer.sanitize_text(location),
+                },
+            )
+            if key is not None:
+                post_doc["idempotency_key"] = key
+                post_doc["idempotency_fingerprint"] = fingerprint
+            await _save_post(post_doc, current_user)
+            saved = True
+            return PostResponse(**post_doc)
+        finally:
+            if not saved:
+                delete_media_files(media_items)
+
+    return await _run_idempotent_post(
+        current_user["id"],
+        idempotency_key,
+        "EVENT",
+        {
+            "title": title,
+            "description": description,
+            "event_date": event_date.isoformat(),
+            "event_time": event_time.strftime("%H:%M"),
+            "location": location,
+            "cover": [cover_image.filename, cover_image.content_type, getattr(cover_image, "size", None)]
+            if cover_image and cover_image.filename else None,
+        },
+        _create,
+    )
 
 
 @router.post("/articles", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
@@ -436,34 +594,52 @@ async def create_article(
     content: str = Form(..., min_length=1, max_length=20000),
     cover_image: UploadFile | None = File(None),
     current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
     client_ip = request.client.host if request.client else "unknown"
     rate_limit_check(client_ip, max_requests=10, window_seconds=60)
     if not InputSanitizer.validate_length(content, max_length=20000):
         raise HTTPException(status_code=400, detail="Article text must contain 1–20,000 characters.")
 
-    safe_title = InputSanitizer.sanitize_text(title)
-    safe_content = InputSanitizer.sanitize_text(content)
-    media_items: list[dict] = []
-    saved = False
-    try:
-        if cover_image and cover_image.filename:
-            media_items.append(await store_upload(cover_image, expected_type="image"))
-        moderation = _moderate_text(f"{safe_title}\n{safe_content}", classify_all_text=True)
-        post_doc = _build_post(
-            current_user,
-            safe_content,
-            moderation,
-            content_type="ARTICLE",
-            media=media_items,
-            article={"title": safe_title},
-        )
-        await _save_post(post_doc, current_user)
-        saved = True
-        return PostResponse(**post_doc)
-    finally:
-        if not saved:
-            delete_media_files(media_items)
+    async def _create(key: str | None, fingerprint: str | None) -> PostResponse:
+        safe_title = InputSanitizer.sanitize_text(title)
+        safe_content = InputSanitizer.sanitize_text(content)
+        media_items: list[dict] = []
+        saved = False
+        try:
+            if cover_image and cover_image.filename:
+                media_items.append(await store_upload(cover_image, expected_type="image"))
+            moderation = _moderate_text(f"{safe_title}\n{safe_content}", classify_all_text=True)
+            post_doc = _build_post(
+                current_user,
+                safe_content,
+                moderation,
+                content_type="ARTICLE",
+                media=media_items,
+                article={"title": safe_title},
+            )
+            if key is not None:
+                post_doc["idempotency_key"] = key
+                post_doc["idempotency_fingerprint"] = fingerprint
+            await _save_post(post_doc, current_user)
+            saved = True
+            return PostResponse(**post_doc)
+        finally:
+            if not saved:
+                delete_media_files(media_items)
+
+    return await _run_idempotent_post(
+        current_user["id"],
+        idempotency_key,
+        "ARTICLE",
+        {
+            "title": title,
+            "content": content,
+            "cover": [cover_image.filename, cover_image.content_type, getattr(cover_image, "size", None)]
+            if cover_image and cover_image.filename else None,
+        },
+        _create,
+    )
 
 
 @router.get("/media/{filename}")
@@ -541,7 +717,16 @@ async def update_article(
             "language_notice": moderation["language_notice"],
             "moderation_recommendation": moderation["moderation_recommendation"],
             "moderation_status": moderation["moderation_status"],
+            "decision_source": moderation["decision_source"],
             "moderation_explanation": moderation["moderation_explanation"],
+            "rejection_reason": moderation["rejection_reason"],
+            "automated_decision": moderation["automated_decision"],
+            "human_decision": None,
+            "admin_reviewed": False,
+            "appeal_requested_at": None,
+            "appeal_status": None,
+            "active_appeal_id": None,
+            "appeal": None,
             "ai_prediction": moderation["ai_prediction"],
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -560,6 +745,11 @@ async def update_article(
                         "confidence": moderation["ai_prediction"]["confidence"],
                         "recommendation": moderation["moderation_recommendation"],
                         "action_taken": moderation["moderation_status"],
+                        "decision_source": moderation["decision_source"],
+                        "automated_decision": moderation["automated_decision"],
+                        "human_review": None,
+                        "appeal_resolution": None,
+                        "appeal_status": None,
                         "timestamp": updates["updated_at"],
                     }},
                     upsert=True,
@@ -572,6 +762,11 @@ async def update_article(
                         "confidence": moderation["ai_prediction"]["confidence"],
                         "recommendation": moderation["moderation_recommendation"],
                         "action_taken": moderation["moderation_status"],
+                        "decision_source": moderation["decision_source"],
+                        "automated_decision": moderation["automated_decision"],
+                        "human_review": None,
+                        "appeal_resolution": None,
+                        "appeal_status": None,
                         "timestamp": updates["updated_at"],
                     })
                     break
@@ -684,7 +879,16 @@ async def update_post(
             "language_notice": moderation["language_notice"],
             "moderation_recommendation": moderation["moderation_recommendation"],
             "moderation_status": moderation["moderation_status"],
+            "decision_source": moderation["decision_source"],
             "moderation_explanation": moderation["moderation_explanation"],
+            "rejection_reason": moderation["rejection_reason"],
+            "automated_decision": moderation["automated_decision"],
+            "human_decision": None,
+            "admin_reviewed": False,
+            "appeal_requested_at": None,
+            "appeal_status": None,
+            "active_appeal_id": None,
+            "appeal": None,
             "ai_prediction": moderation["ai_prediction"],
             "updated_at": now,
             "edited_at": now,
@@ -711,6 +915,11 @@ async def update_post(
                         "confidence": moderation["ai_prediction"]["confidence"],
                         "recommendation": moderation["moderation_recommendation"],
                         "action_taken": moderation["moderation_status"],
+                        "decision_source": moderation["decision_source"],
+                        "automated_decision": moderation["automated_decision"],
+                        "human_review": None,
+                        "appeal_resolution": None,
+                        "appeal_status": None,
                         "timestamp": now,
                     }},
                     upsert=True,
@@ -732,6 +941,11 @@ async def update_post(
                     "confidence": moderation["ai_prediction"]["confidence"],
                     "recommendation": moderation["moderation_recommendation"],
                     "action_taken": moderation["moderation_status"],
+                    "decision_source": moderation["decision_source"],
+                    "automated_decision": moderation["automated_decision"],
+                    "human_review": None,
+                    "appeal_resolution": None,
+                    "appeal_status": None,
                     "timestamp": now,
                 }
                 if existing_log:
@@ -785,6 +999,7 @@ async def delete_post(
         await db_manager.db["post_likes"].delete_many({"post_id": post_id})
         await db_manager.db["saved_posts"].delete_many({"post_id": post_id})
         await db_manager.db["notifications"].delete_many({"resource_id": {"$in": [post_id, *comment_ids]}})
+        await db_manager.db["appeals"].delete_many({"content_id": {"$in": [post_id, *comment_ids]}})
         await db_manager.db["moderation_logs"].delete_many({"content_id": post_id})
         await db_manager.db["posts"].delete_one({"id": post_id, "author_id": current_user["id"]})
     else:
@@ -807,6 +1022,10 @@ async def delete_post(
         ]
         db_manager._collections["moderation_logs"] = [
             row for row in db_manager._collections.get("moderation_logs", [])
+            if row.get("content_id") not in {post_id, *comment_ids}
+        ]
+        db_manager._collections["appeals"] = [
+            row for row in db_manager._collections.get("appeals", [])
             if row.get("content_id") not in {post_id, *comment_ids}
         ]
         db_manager._collections["notifications"] = [
@@ -895,7 +1114,13 @@ async def get_saved_posts(current_user: dict = Depends(get_current_user)):
         like_counts[row["post_id"]] = like_counts.get(row["post_id"], 0) + 1
         if row.get("user_id") == current_user["id"]:
             liked_ids.add(row["post_id"])
-    return [PostResponse(**{**p, "like_count": like_counts.get(p["id"], 0), "liked_by_me": p["id"] in liked_ids, "saved_by_me": True}) for p in posts]
+    return [PostResponse(**{
+        **p,
+        "like_count": like_counts.get(p["id"], 0),
+        "liked_by_me": p["id"] in liked_ids,
+        "saved_by_me": True,
+        **({} if p.get("author_id") == current_user["id"] else PUBLIC_MODERATION_REDACTED_FIELDS),
+    }) for p in posts]
 
 
 @router.get("/{post_id}", response_model=PostResponse)
@@ -1003,61 +1228,17 @@ async def appeal_moderation_decision(
     post_id: str,
     appeal: AppealRequest,
     request: Request,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ):
-    """False Positive Handling: User requests review of moderation decision."""
+    """False Positive Handling: User requests appeal review of a blocked post."""
     client_ip = request.client.host if request.client else "unknown"
     rate_limit_check(client_ip, max_requests=10, window_seconds=60)
-    post = None
-    if db_manager.use_mongo and db_manager.db is not None:
-        post = await db_manager.db["posts"].find_one({"id": post_id})
-    else:
-        post = next((p for p in db_manager._collections["posts"] if p["id"] == post_id), None)
-
-    if not post:
-        raise HTTPException(status_code=404, detail="Post not found.")
-
-    if post.get("author_id") != current_user["id"]:
-        raise HTTPException(status_code=403, detail="You can only appeal moderation on your own posts.")
-
-    if db_manager.use_mongo and db_manager.db is not None:
-        await db_manager.db["posts"].update_one(
-            {"id": post_id},
-            {"$set": {
-                "moderation_status": "FLAGGED_FOR_REVIEW",
-                "admin_reviewed": False,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }}
-        )
-    post["moderation_status"] = "FLAGGED_FOR_REVIEW"
-    post["admin_reviewed"] = False
-    post["updated_at"] = datetime.now(timezone.utc).isoformat()
-
-    if db_manager.use_mongo and db_manager.db is not None:
-        await db_manager.db["moderation_logs"].update_one(
-            {"post_id": post_id},
-            {"$set": {
-                "action_taken": "FLAGGED_FOR_REVIEW",
-                "recommendation": "Manual Review",
-                "appeal_requested_at": post["updated_at"],
-            }},
-        )
-    else:
-        for log in db_manager._collections.get("moderation_logs", []):
-            if log.get("post_id") == post_id:
-                log.update({
-                    "action_taken": "FLAGGED_FOR_REVIEW",
-                    "recommendation": "Manual Review",
-                    "appeal_requested_at": post["updated_at"],
-                })
-                break
-
-    await audit_logger.log_event(
-        actor_id=current_user["id"],
-        actor_role=current_user["role"],
-        event_type="USER_MODERATION_APPEAL",
-        resource_id=post_id,
-        details="User requested a moderation review."
+    updated_post = await submit_content_appeal(
+        "post",
+        post_id,
+        current_user,
+        appeal.reason,
+        raw_idempotency_key=idempotency_key,
     )
-
-    return PostResponse(**post)
+    return PostResponse(**updated_post)

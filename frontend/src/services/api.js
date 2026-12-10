@@ -26,11 +26,14 @@ const getErrorMessage = (detail, fallback) => {
   return messages.length ? [...new Set(messages)].join(' ') : fallback;
 };
 
-const uploadForm = (path, formData, onProgress, method = 'POST') => new Promise((resolve, reject) => {
+const uploadForm = (path, formData, onProgress, method = 'POST', extraHeaders = {}) => new Promise((resolve, reject) => {
   const xhr = new XMLHttpRequest();
   xhr.open(method, `${API_BASE_URL}${path}`);
   xhr.withCredentials = true;
   xhr.setRequestHeader('Accept', 'application/json');
+  Object.entries(extraHeaders || {}).forEach(([key, value]) => {
+    if (value) xhr.setRequestHeader(key, String(value));
+  });
   xhr.upload.onprogress = (event) => {
     if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100));
   };
@@ -142,11 +145,13 @@ export const api = {
   },
 
   // Posts
-  createPost: async (content) => {
+  createPost: async (content, idempotencyKey = null) => {
+    const headers = getHeaders();
+    if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey);
     const res = await fetch(`${API_BASE_URL}/posts`, {
       method: 'POST',
       credentials: 'include',
-      headers: getHeaders(),
+      headers,
       body: JSON.stringify({ content })
     });
     if (!res.ok) {
@@ -156,14 +161,20 @@ export const api = {
     return res.json();
   },
 
-  createMediaPost: async (caption, files, onProgress) => {
+  createMediaPost: async (caption, files, onProgress, idempotencyKey = null) => {
     const formData = new FormData();
     formData.append('caption', caption);
     files.forEach((file) => formData.append('files', file));
-    return uploadForm('/posts/media', formData, onProgress);
+    return uploadForm(
+      '/posts/media',
+      formData,
+      onProgress,
+      'POST',
+      idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+    );
   },
 
-  createEvent: async ({ title, description, eventDate, eventTime, location, coverImage }, onProgress) => {
+  createEvent: async ({ title, description, eventDate, eventTime, location, coverImage }, onProgress, idempotencyKey = null) => {
     const formData = new FormData();
     formData.append('title', title);
     formData.append('description', description);
@@ -171,15 +182,27 @@ export const api = {
     formData.append('event_time', eventTime);
     formData.append('location', location);
     if (coverImage) formData.append('cover_image', coverImage);
-    return uploadForm('/posts/events', formData, onProgress);
+    return uploadForm(
+      '/posts/events',
+      formData,
+      onProgress,
+      'POST',
+      idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+    );
   },
 
-  createArticle: async ({ title, content, coverImage }, onProgress) => {
+  createArticle: async ({ title, content, coverImage }, onProgress, idempotencyKey = null) => {
     const formData = new FormData();
     formData.append('title', title);
     formData.append('content', content);
     if (coverImage) formData.append('cover_image', coverImage);
-    return uploadForm('/posts/articles', formData, onProgress);
+    return uploadForm(
+      '/posts/articles',
+      formData,
+      onProgress,
+      'POST',
+      idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
+    );
   },
 
   updateArticle: async (postId, { title, content, coverImage }, onProgress) => {
@@ -282,14 +305,30 @@ export const api = {
     return res.json();
   },
 
-  appealPost: async (postId, reason) => {
-    const res = await fetch(`${API_BASE_URL}/posts/${postId}/appeal`, {
-      method: 'POST', credentials: 'include', headers: getHeaders(),
+  appealPost: async (postId, reason, idempotencyKey = null) => {
+    const headers = getHeaders();
+    if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey);
+    const res = await fetch(`${API_BASE_URL}/posts/${encodeURIComponent(postId)}/appeal`, {
+      method: 'POST', credentials: 'include', headers,
       body: JSON.stringify({ reason })
     });
     if (!res.ok) {
-      const err = await res.json();
-      throw new Error(err.detail || 'Appeal failed');
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Appeal failed'));
+    }
+    return res.json();
+  },
+
+  appealComment: async (commentId, reason, idempotencyKey = null) => {
+    const headers = getHeaders();
+    if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey);
+    const res = await fetch(`${API_BASE_URL}/comments/${encodeURIComponent(commentId)}/appeal`, {
+      method: 'POST', credentials: 'include', headers,
+      body: JSON.stringify({ reason })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Comment appeal failed'));
     }
     return res.json();
   },
@@ -492,14 +531,21 @@ export const api = {
     return res.json();
   },
 
-  reviewPost: async (postId, action, contentType = 'post', confirmAction = false) => {
+  reviewPost: async (postId, action, contentType = 'post', confirmAction = false, rejectionReason = null) => {
+    const payload = { action, confirm_action: confirmAction };
+    if (typeof rejectionReason === 'string' && rejectionReason.trim()) {
+      payload.rejection_reason = rejectionReason.trim();
+    }
     const res = await fetch(`${API_BASE_URL}/admin/review/${postId}?content_type=${encodeURIComponent(contentType)}`, {
       method: 'POST',
       credentials: 'include',
       headers: getHeaders(),
-      body: JSON.stringify({ action, confirm_action: confirmAction })
+      body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error('Failed to update review status');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Failed to update review status');
+    }
     return res.json();
   },
 
@@ -530,6 +576,36 @@ export const api = {
   getModerationHistory: async () => {
     const res = await fetch(`${API_BASE_URL}/admin/moderation-history`, { credentials: 'include', headers: getHeaders() });
     if (!res.ok) throw new Error('Failed to fetch moderation history');
+    return res.json();
+  },
+
+  getAdminAppeals: async (statusFilter = 'PENDING', contentType = 'all') => {
+    const params = new URLSearchParams({ status: statusFilter, content_type: contentType });
+    const res = await fetch(`${API_BASE_URL}/admin/appeals?${params}`, { credentials: 'include', headers: getHeaders() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Failed to fetch moderation appeals'));
+    }
+    return res.json();
+  },
+
+  resolveAdminAppeal: async (appealId, action, confirmAction = true, decisionReason = '', idempotencyKey = null) => {
+    const headers = getHeaders();
+    if (idempotencyKey) headers['Idempotency-Key'] = String(idempotencyKey);
+    const res = await fetch(`${API_BASE_URL}/admin/appeals/${encodeURIComponent(appealId)}/resolve`, {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({
+        action,
+        confirm_action: confirmAction,
+        decision_reason: typeof decisionReason === 'string' ? decisionReason.trim() : '',
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(getErrorMessage(err.detail, 'Failed to resolve appeal'));
+    }
     return res.json();
   },
 

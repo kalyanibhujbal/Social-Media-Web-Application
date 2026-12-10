@@ -1,4 +1,105 @@
 {
-  "evaluation_status": "NOT_AVAILABLE",
-  "notice": "Model evaluation data not available."
+  "model_name": "unitary/unbiased-toxic-roberta",
+  "model_version": "rev-36295dd8",
+  "model_revision": "36295dd80b422dc49f40052021430dae76241adc",
+  "dataset_source": "eval_dataset.csv",
+  "dataset_sha256": "b5f84c3c2218ce0a48049e093b3e033253a244ce97f716870cb3db5ceadc07d0",
+  "evaluated_split": "eval",
+  "evaluation_timestamp": "2026-12-07T11:30:08.300841+00:00",
+  "total_eval_samples": 40,
+  "total_supervised_samples": 36,
+  "thresholds_used": {
+    "normal_auto_approve": 0.85,
+    "offensive_auto_block": 0.9,
+    "hate_speech_auto_block": 0.8
+  },
+  "metrics": {
+    "accuracy": 0.8333,
+    "macro_precision": 0.9091,
+    "macro_recall": 0.8487,
+    "macro_f1_score": 0.8707
+  },
+  "hybrid_moderation_metrics": {
+    "auto_decision_coverage": 0.725,
+    "auto_approved_count": 16,
+    "auto_approved_correct": 16,
+    "auto_approved_harmful_errors": 0,
+    "auto_approve_precision": 1.0,
+    "auto_blocked_count": 13,
+    "auto_blocked_harmful": 12,
+    "auto_blocked_false_positives": 1,
+    "auto_block_precision": 0.9231,
+    "human_review_count": 11,
+    "human_review_rate": 0.275,
+    "unsupported_language_count": 4,
+    "unsupported_language_routed_to_human": 4
+  },
+  "confusion_matrix": {
+    "labels": [
+      "Hate Speech",
+      "Offensive",
+      "Normal"
+    ],
+    "matrix": [
+      [
+        6,
+        1,
+        0
+      ],
+      [
+        0,
+        8,
+        0
+      ],
+      [
+        0,
+        2,
+        16
+      ]
+    ]
+  },
+  "class_wise_metrics": {
+    "Hate Speech": {
+      "precision": 1.0,
+      "recall": 0.8571428571428571,
+      "f1-score": 0.9230769230769231,
+      "support": 7.0
+    },
+    "Offensive": {
+      "precision": 0.7272727272727273,
+      "recall": 0.8888888888888888,
+      "f1-score": 0.8,
+      "support": 9.0
+    },
+    "Normal": {
+      "precision": 1.0,
+      "recall": 0.8,
+      "f1-score": 0.8888888888888888,
+      "support": 20.0
+    },
+    "micro avg": {
+      "precision": 0.9090909090909091,
+      "recall": 0.8333333333333334,
+      "f1-score": 0.8695652173913043,
+      "support": 36.0
+    },
+    "macro avg": {
+      "precision": 0.9090909090909092,
+      "recall": 0.8486772486772486,
+      "f1-score": 0.8706552706552707,
+      "support": 36.0
+    },
+    "weighted avg": {
+      "precision": 0.9318181818181819,
+      "recall": 0.8333333333333334,
+      "f1-score": 0.8733143399810067,
+      "support": 36.0
+    }
+  },
+  "known_limitations": [
+    "Quoted abusive speech and strong profanity in benign frustration idioms (e.g., 'pure crap') can trigger high Offensive confidence.",
+    "Some implicit or slur-heavy hate speech lacking explicit identity_attack score above 0.50 maps to Offensive (still blocked) rather than Hate Speech.",
+    "Non-English, Hinglish, Marathi, Hindi, and mixed-script texts are intentionally deferred to human review because unitary/unbiased-toxic-roberta is evaluated for English only."
+  ],
+  "evaluation_status": "COMPLETED"
 }

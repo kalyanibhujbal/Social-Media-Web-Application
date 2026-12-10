@@ -1,12 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../services/api';
+import { formatConfidenceDisplay } from '../../utils/moderationDisplay';
+import { RejectionReasonModal } from './RejectionReasonModal';
 
-const CONFIRMATION_ACTIONS = new Set(['APPROVED', 'BLOCKED', 'REJECT', 'FLAG', 'FLAGGED_FOR_REVIEW']);
+const CONFIRMATION_ACTIONS = new Set(['APPROVED', 'FLAG', 'FLAGGED_FOR_REVIEW']);
 
 export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed }) => {
   const [post, setPost] = useState(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [showRejectModal, setShowRejectModal] = useState(false);
+  const [rejectError, setRejectError] = useState('');
   const [error, setError] = useState('');
   const dialogRef = useRef(null);
 
@@ -37,13 +41,17 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
 
   const runAction = async (action) => {
     const normalized = action === 'REJECT' ? 'BLOCKED' : action;
+    if (normalized === 'BLOCKED') {
+      setRejectError('');
+      setShowRejectModal(true);
+      return;
+    }
+
     let confirmAction = false;
     if (CONFIRMATION_ACTIONS.has(action) || CONFIRMATION_ACTIONS.has(normalized)) {
       const actionLabel = normalized === 'APPROVED'
         ? 'approve and publish'
-        : normalized === 'BLOCKED'
-          ? 'reject and block'
-          : 'flag for manual review';
+        : 'flag for manual review';
       const ok = window.confirm(`Confirm ${actionLabel} for this content?`);
       if (!ok) return;
       confirmAction = true;
@@ -57,6 +65,21 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
       if (onClose) onClose();
     } catch (err) {
       setError(err.message || 'Action failed');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const confirmReject = async (reason) => {
+    setActionLoading(true);
+    setRejectError('');
+    try {
+      await api.reviewPost(itemId, 'BLOCKED', contentType, true, reason);
+      setShowRejectModal(false);
+      if (onReviewed) onReviewed();
+      if (onClose) onClose();
+    } catch (err) {
+      setRejectError(err.message || 'Rejection failed');
     } finally {
       setActionLoading(false);
     }
@@ -88,46 +111,48 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
       }}
     >
       <div ref={dialogRef} tabIndex={-1} className="card modal-content" style={{ maxWidth: '640px', width: '100%', margin: '2rem auto' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <h2 id="content-review-title" style={{ fontSize: '1.1rem', color: '#f8fafc' }}>
+        <div className="modal-header" style={{ marginBottom: '1rem' }}>
+          <h2 id="content-review-title" className="admin-section-title" style={{ margin: 0 }}>
             Content review
           </h2>
-          <button type="button" className="btn btn-secondary" onClick={onClose} aria-label="Close review panel">
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onClose} aria-label="Close review panel">
             Close
           </button>
         </div>
 
         <p id="content-review-summary" className="sr-only">Inspect the selected {contentType} and record a moderation decision.</p>
 
-        {loading && <p style={{ color: '#94a3b8' }}>Loading content…</p>}
-        {error && <p style={{ color: '#f87171' }} role="alert">{error}</p>}
+        {loading && <p className="admin-muted">Loading content…</p>}
+        {error && <div className="notice-card notice-card-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div>}
 
         {post && (
           <div>
-            <dl style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: '0.5rem', fontSize: '0.9rem' }}>
-              <dt style={{ color: '#94a3b8' }}>Content type</dt>
+            <h3 className="admin-subheading">Submitted content &amp; automated AI prediction</h3>
+            <dl className="admin-dl" style={{ marginBottom: '1.1rem' }}>
+              <dt>Content type</dt>
               <dd>{contentType}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Content</dt>
-              <dd style={{ color: '#e2e8f0', whiteSpace: 'pre-wrap' }}>{post.content}</dd>
+              <dt>Content</dt>
+              <dd className="admin-content-body">{post.content}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Prediction</dt>
-              <dd>{post.ai_prediction?.label}</dd>
+              <dt>AI prediction</dt>
+              <dd>{post.ai_prediction?.label || '—'}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Confidence</dt>
+              <dt>AI confidence</dt>
               <dd>
-                {post.ai_prediction?.confidence != null
-                  ? `${Math.round(post.ai_prediction.confidence * 100)}% (${post.ai_prediction.confidence_level || '—'})`
-                  : '—'}
+                {formatConfidenceDisplay(post.ai_prediction, { includeLevel: true })}
               </dd>
 
-              <dt style={{ color: '#94a3b8' }}>Model explanation</dt>
+              <dt>AI recommendation</dt>
+              <dd>{post.moderation_recommendation || '—'}</dd>
+
+              <dt>AI rule indicators</dt>
               <dd>
                 {post.ai_prediction?.explanation ? (
                   <>
                     <span>{post.ai_prediction.explanation.method || 'Model attribution'}</span>
                     {post.ai_prediction.explanation.top_words?.length > 0 && (
-                      <ul>
+                      <ul style={{ margin: '0.35rem 0 0', paddingLeft: '1.1rem' }}>
                         {post.ai_prediction.explanation.top_words.map((item, index) => (
                           <li key={`${item.word}-${index}`}>{item.word}: {item.matched_rule || 'Keyword rule'}</li>
                         ))}
@@ -137,28 +162,47 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
                 ) : '—'}
               </dd>
 
-              <dt style={{ color: '#94a3b8' }}>Moderation explanation</dt>
-              <dd>{post.moderation_explanation || '—'}</dd>
-
-              <dt style={{ color: '#94a3b8' }}>Recommendation</dt>
-              <dd>{post.moderation_recommendation || '—'}</dd>
-
-              <dt style={{ color: '#94a3b8' }}>Final status</dt>
-              <dd>{post.moderation_status}</dd>
-
-              <dt style={{ color: '#94a3b8' }}>Timestamp</dt>
+              <dt>Submitted</dt>
               <dd>{new Date(post.created_at).toLocaleString()}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Inference time</dt>
+              <dt>Inference time</dt>
               <dd>{post.ai_prediction?.inference_timestamp ? new Date(post.ai_prediction.inference_timestamp).toLocaleString() : '—'}</dd>
 
-              <dt style={{ color: '#94a3b8' }}>Model version</dt>
+              <dt>Model version</dt>
               <dd>
                 {post.ai_prediction?.model_name || '—'} v{post.ai_prediction?.model_version || '—'}
               </dd>
             </dl>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '1rem' }}>
+            <h3 className="admin-subheading">Moderation decision &amp; routing</h3>
+            <dl className="admin-dl">
+              <dt>Final status</dt>
+              <dd>{post.moderation_status}</dd>
+
+              <dt>Decision source</dt>
+              <dd>{post.decision_source || (post.human_decision ? 'HUMAN' : 'HUMAN_REQUIRED')}</dd>
+
+              <dt>Human decision</dt>
+              <dd>
+                {post.human_decision
+                  ? `${post.human_decision.decision || post.human_decision.review_action || post.moderation_status}${post.human_decision.reviewer_role ? ` (${post.human_decision.reviewer_role})` : ''}`
+                  : (post.admin_reviewed ? 'Reviewed (legacy record)' : 'Awaiting human review')}
+              </dd>
+
+              <dt>Reviewed at</dt>
+              <dd>{post.human_decision?.reviewed_at ? new Date(post.human_decision.reviewed_at).toLocaleString() : '—'}</dd>
+
+              <dt>Rejection reason</dt>
+              <dd>
+                {post.rejection_reason || post.human_decision?.rejection_reason || post.automated_decision?.reason
+                  || (post.moderation_status === 'BLOCKED' ? 'No rejection reason recorded (legacy record).' : '—')}
+              </dd>
+
+              <dt>Status message</dt>
+              <dd>{post.moderation_explanation || '—'}</dd>
+            </dl>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '1.25rem' }}>
               <button type="button" className="btn btn-success" disabled={actionLoading} onClick={() => runAction('APPROVED')}>
                 Approve
               </button>
@@ -175,6 +219,18 @@ export const ContentReviewPanel = ({ itemId, contentType, onClose, onReviewed })
           </div>
         )}
       </div>
+      {showRejectModal && post && (
+        <RejectionReasonModal
+          item={{ id: itemId, content_type: contentType, content: post.content, ai_prediction: post.ai_prediction }}
+          busy={actionLoading}
+          serverError={rejectError}
+          onCancel={() => {
+            setShowRejectModal(false);
+            setRejectError('');
+          }}
+          onConfirm={confirmReject}
+        />
+      )}
     </div>
   );
 };

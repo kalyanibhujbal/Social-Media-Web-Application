@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from app.services.preprocessing import TextPreprocessor
 from app.services.lang_detect import LanguageDetector
 from app.services.moderation_engine import moderation_engine
@@ -39,11 +40,30 @@ class TestModules2And3(unittest.TestCase):
         self.assertFalse(res["is_supported"])
 
     def test_marathi_detection(self):
-        text = "हा एक मराठी मजकूर आहे. बाळ आणि ॲप."
-        res = LanguageDetector.detect_language(text)
-        self.assertEqual(res["code"], "mr")
-        self.assertEqual(res["name"], "Marathi")
-        self.assertFalse(res["is_supported"])
+        for text in (
+            "हा एक मराठी मजकूर आहे. बाळ आणि ॲप.",
+            "मी आज घरी जात आहे.",
+            "तुम्ही कसे आहात?",
+            "हा खूप सुंदर कार्यक्रम आहे.",
+        ):
+            with self.subTest(text=text):
+                res = LanguageDetector.detect_language(text)
+                self.assertEqual(res["code"], "mr")
+                self.assertEqual(res["name"], "Marathi")
+                self.assertFalse(res["is_supported"])
+
+    def test_devanagari_does_not_assume_all_are_hindi_or_marathi(self):
+        ne_res = LanguageDetector.detect_language("म यो देशलाई माया गर्छु।")
+        self.assertEqual(ne_res["code"], "ne")
+        self.assertFalse(ne_res["is_supported"])
+
+        sa_res = LanguageDetector.detect_language("मम नाम रामः अस्ति।")
+        self.assertEqual(sa_res["code"], "sa")
+        self.assertFalse(sa_res["is_supported"])
+
+        loanword_hi = LanguageDetector.detect_language("यह हिंदी ॲप बहुत अच्छा है।")
+        self.assertEqual(loanword_hi["code"], "hi")
+        self.assertFalse(loanword_hi["is_supported"])
 
     def test_urdu_detection(self):
         text = "یہ ایک اردو متن ہے۔"
@@ -59,11 +79,64 @@ class TestModules2And3(unittest.TestCase):
         prediction = {"label": "Normal", "confidence": 0.95, "is_low_confidence": False}
         self.assertEqual(moderation_engine.determine_action(prediction, lang_info=detected), "FLAGGED_FOR_REVIEW")
 
-    def test_mixed_hinglish_detection(self):
-        text = "bhai yeh kya ho raha hai kaise ho aap"
-        res = LanguageDetector.detect_language(text)
-        self.assertEqual(res["code"], "hinglish")
-        self.assertTrue(res["is_mixed"])
+    def test_hinglish_romanized_indic_and_ambiguous_english_distinction(self):
+        # Genuine code-mixed Hinglish (Romanized Hindi + English words)
+        hinglish = LanguageDetector.detect_language("Tum bahut stupid ho, mujhe tumse baat nahi karni.")
+        self.assertEqual(hinglish["code"], "hinglish")
+        self.assertTrue(hinglish["is_mixed"])
+        self.assertFalse(hinglish["is_supported"])
+
+        # Pure Romanized Indic without English words
+        rom_hi = LanguageDetector.detect_language("bhai yeh kya ho raha hai kaise ho aap")
+        self.assertEqual(rom_hi["code"], "romanized_indic")
+        self.assertFalse(rom_hi["is_mixed"])
+        self.assertFalse(rom_hi["is_supported"])
+
+        rom_mr = LanguageDetector.detect_language("Mala khup anand jhala ahe aaj.")
+        self.assertEqual(rom_mr["code"], "romanized_indic")
+        self.assertEqual(rom_mr["name"], "Romanized Marathi")
+        self.assertFalse(rom_mr["is_mixed"])
+        self.assertFalse(rom_mr["is_supported"])
+
+        # Ordinary English containing ambiguous tokens ("main", "ho", "h", "kar", "hi")
+        for en_text in (
+            "The main issue is still unresolved.",
+            "We saw a ho scale train and kar race.",
+            "Please meet me in H block.",
+            "Hi there! Thank you!",
+        ):
+            with self.subTest(en_text=en_text):
+                res = LanguageDetector.detect_language(en_text)
+                self.assertEqual(res["code"], "en")
+                self.assertTrue(res["is_supported"])
+
+    def test_urls_mentions_emojis_gibberish_and_conservative_fallback(self):
+        hi_with_noise = LanguageDetector.detect_language("@user123 https://example.com 😀 यह हिंदी पोस्ट है 😀")
+        self.assertEqual(hi_with_noise["code"], "hi")
+        self.assertFalse(hi_with_noise["is_supported"])
+
+        en_with_noise = LanguageDetector.detect_language("@user123 https://example.com 😀 Good morning everyone!")
+        self.assertEqual(en_with_noise["code"], "en")
+        self.assertTrue(en_with_noise["is_supported"])
+
+        emoji_url_only = LanguageDetector.detect_language("😀😀😀 https://example.com @user123")
+        self.assertFalse(emoji_url_only["is_supported"])
+        self.assertFalse(emoji_url_only["is_detected"])
+
+        gibberish = LanguageDetector.detect_language("asdfgh qwerty zxcvb")
+        self.assertFalse(gibberish["is_supported"])
+
+        short_ambiguous = LanguageDetector.detect_language("ok")
+        self.assertFalse(short_ambiguous["is_supported"])
+
+        # Conservative fallback when py3langid is unavailable must not assume unknown Latin is English
+        with patch.object(LanguageDetector, "_rank_full", return_value=None):
+            unknown_fallback = LanguageDetector.detect_language("zxqv plok mnjh ytrw")
+            self.assertEqual(unknown_fallback["code"], "uncertain")
+            self.assertFalse(unknown_fallback["is_supported"])
+            en_fallback = LanguageDetector.detect_language("The main issue is still unresolved.")
+            self.assertEqual(en_fallback["code"], "en")
+            self.assertTrue(en_fallback["is_supported"])
 
     def test_empty_input(self):
         res = TextPreprocessor.process("")

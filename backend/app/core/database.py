@@ -15,6 +15,7 @@ class DatabaseManager:
             "users": [],
             "posts": [],
             "comments": [],
+            "appeals": [],
             "moderation_logs": [],
             "audit_logs": [],
             "consent_records": [],
@@ -43,6 +44,15 @@ class DatabaseManager:
             await self.db["users"].create_index("username", unique=True, name="unique_user_username")
             await self.db["posts"].create_index([("author_id", 1), ("created_at", -1)], name="posts_by_author_date")
             await self.db["comments"].create_index([("author_id", 1), ("created_at", -1)], name="comments_by_author_date")
+            await self.db["appeals"].create_index("id", unique=True, name="unique_appeal_id")
+            await self.db["appeals"].create_index([("content_type", 1), ("content_id", 1), ("created_at", -1)], name="appeals_by_content_date")
+            await self.db["appeals"].create_index([("status", 1), ("created_at", -1)], name="appeals_by_status_date")
+            await self.db["appeals"].create_index(
+                [("content_type", 1), ("content_id", 1)],
+                unique=True,
+                partialFilterExpression={"status": "PENDING"},
+                name="unique_pending_appeal_per_content",
+            )
             await self.db["moderation_logs"].create_index("content_id", unique=True, sparse=True, name="unique_moderation_content")
             await self.db["audit_logs"].create_index("timestamp", name="audit_timestamp")
             await self.db["consent_records"].create_index([("user_id", 1), ("consent_type", 1)], unique=True, name="consent_by_user_type")

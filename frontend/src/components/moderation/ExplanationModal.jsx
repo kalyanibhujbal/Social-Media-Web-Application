@@ -1,5 +1,10 @@
 import React, { useEffect, useRef } from 'react';
 import { Sparkles, X, Info } from 'lucide-react';
+import {
+  formatConfidenceDisplay,
+  getUserModerationSummary,
+  isConfidenceAvailable,
+} from '../../utils/moderationDisplay';
 
 const formatPercent = (value) => `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
 
@@ -41,21 +46,93 @@ export const ExplanationModal = ({ post, onClose }) => {
 
   if (!post) return null;
 
+  const summary = getUserModerationSummary(post);
+  const showHumanDecisionSection = Boolean(
+    post.moderation_status !== 'APPROVED'
+    || post.human_decision
+    || post.rejection_reason
+    || post.appeal_status
+    || post.appeal,
+  );
+
   return (
     <div className="modal-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-content explanation-modal" role="dialog" aria-modal="true" aria-labelledby="explanation-title" ref={dialogRef} tabIndex={-1}>
         <header className="modal-header">
-          <div><span className="eyebrow">MODERATION DETAILS</span><h2 className="modal-title" id="explanation-title"><Sparkles size={20} aria-hidden="true" /> Why was this flagged?</h2></div>
+          <div><span className="eyebrow">MODERATION DETAILS</span><h2 className="modal-title" id="explanation-title"><Sparkles size={20} aria-hidden="true" /> Moderation &amp; review summary</h2></div>
           <button ref={closeRef} type="button" onClick={onClose} className="modal-close" aria-label="Close moderation details"><X size={19} /></button>
         </header>
 
+        {showHumanDecisionSection && (
+          <section
+            className={`human-decision-block ${
+              summary.status === 'BLOCKED'
+                ? 'human-decision-block-rejected'
+                : summary.status === 'APPROVED'
+                  ? 'human-decision-block-approved'
+                  : 'human-decision-block-pending'
+            }`}
+            aria-label="Human moderation decision"
+            style={{ marginBottom: '1rem' }}
+          >
+            <div className="human-decision-heading">{summary.headline}</div>
+            <div className="human-decision-meta">
+              Status: <strong>{summary.statusLabel}</strong>
+              {summary.humanActionLabel ? ` · Action: ${summary.humanActionLabel}` : ''}
+              {summary.reviewedAt ? ` · Reviewed ${new Date(summary.reviewedAt).toLocaleString()}` : ''}
+            </div>
+            {summary.detail && (
+              <div className={summary.isLegacyWithoutReason && !summary.appealPending ? 'rejection-reason-legacy' : 'human-decision-meta'}>
+                {summary.detail}
+              </div>
+            )}
+            {summary.originalRejectionReason && (
+              <div className="rejection-reason-box">
+                <strong>{summary.stateKey === 'REJECTED' ? 'Rejection reason:' : 'Original rejection reason:'}</strong>{' '}
+                {summary.originalRejectionReason}
+              </div>
+            )}
+            {summary.appealReason && (
+              <div className="human-decision-meta">
+                <strong>Your appeal reason:</strong> {summary.appealReason}
+              </div>
+            )}
+            {summary.appealPending && summary.isLegacyAppealWithoutReason && (
+              <div className="rejection-reason-legacy">
+                Submitted appeal reason unavailable (recorded before appeal reason persistence).
+              </div>
+            )}
+            {summary.appealSubmittedAt && (
+              <div className="human-decision-meta">
+                Appeal submitted: {new Date(summary.appealSubmittedAt).toLocaleString()}
+              </div>
+            )}
+            {summary.appealResolutionReason && (
+              <div className="human-decision-meta">
+                <strong>Appeal decision reason:</strong> {summary.appealResolutionReason}
+              </div>
+            )}
+            {summary.appealResolvedAt && (
+              <div className="human-decision-meta">
+                Appeal resolved: {new Date(summary.appealResolvedAt).toLocaleString()}
+              </div>
+            )}
+          </section>
+        )}
+
         <div className="explanation-summary">
-          {(prediction?.label || prediction?.predicted_class) && <div><span className="field-label">Prediction</span><strong>{prediction.label || prediction.predicted_class}</strong></div>}
-          {typeof prediction?.confidence === 'number' && <div><span className="field-label">Confidence</span><strong>{`${formatPercent(prediction.confidence)}${prediction.confidence_level ? ` · ${prediction.confidence_level.toLowerCase()}` : ''}`}</strong></div>}
-          {post.moderation_status && <div><span className="field-label">Content status</span><strong>{post.moderation_status.replaceAll('_', ' ')}</strong></div>}
+          {(prediction?.label || prediction?.predicted_class) && <div><span className="field-label">AI prediction</span><strong>{prediction.label || prediction.predicted_class}</strong></div>}
+          {prediction && <div><span className="field-label">AI confidence</span><strong>{formatConfidenceDisplay(prediction, { languageSupported: post.language_supported, includeLevel: true })}</strong></div>}
+          {post.moderation_status && <div><span className="field-label">Final content status</span><strong>{post.moderation_status.replaceAll('_', ' ')}</strong></div>}
         </div>
 
-        {prediction?.confidence_level === 'LOW' && <div className="notice-card notice-card-warning"><Info size={17} aria-hidden="true" /> AI confidence is low. Treat this prediction cautiously; a human review may be appropriate.</div>}
+        {!isConfidenceAvailable(prediction, post.language_supported) ? (
+          <div className="notice-card notice-card-warning">
+            <Info size={17} aria-hidden="true" /> {prediction?.uncertainty_reason || post.language_notice || 'Automated confidence is unavailable for this submission. Human review is required.'}
+          </div>
+        ) : prediction?.confidence_level === 'LOW' && (
+          <div className="notice-card notice-card-warning"><Info size={17} aria-hidden="true" /> AI confidence is low. Treat this prediction cautiously; a human review may be appropriate.</div>
+        )}
 
         {post.content?.trim() && <section className="explanation-block">
           <h3>Content reviewed</h3>

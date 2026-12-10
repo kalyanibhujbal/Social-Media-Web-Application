@@ -33,21 +33,10 @@ export const Dashboard = () => {
     }
   }, [user, fetchDashboard]);
 
-  const handleAppeal = async (postId) => {
-    const reason = window.prompt('Brief reason for appeal (min 5 characters):');
-    if (!reason || reason.length < 5) return;
-    try {
-      await api.appealPost(postId, reason);
-      fetchDashboard();
-    } catch (err) {
-      alert(err.message || 'Appeal failed');
-    }
-  };
-
   if (!user) {
     return (
       <main id="main-content" className="container" style={{ paddingTop: '3rem', textAlign: 'center' }}>
-        <p style={{ color: '#f87171' }}>Please log in to access your user dashboard.</p>
+        <p className="admin-error-text">Please log in to access your user dashboard.</p>
       </main>
     );
   }
@@ -117,14 +106,7 @@ export const Dashboard = () => {
         <section aria-label="My posts">
           {myPosts.map((post) => (
             <div key={post.id}>
-              <PostCard post={post} />
-              {(post.moderation_status === 'BLOCKED' || post.moderation_status === 'FLAGGED_FOR_REVIEW') && (
-                <div className="dashboard-appeal-action">
-                  <button type="button" className="btn btn-secondary" onClick={() => handleAppeal(post.id)}>
-                    Request review (appeal)
-                  </button>
-                </div>
-              )}
+              <PostCard post={post} showApprovedStatus onPostUpdated={fetchDashboard} />
             </div>
           ))}
         </section>
@@ -133,7 +115,7 @@ export const Dashboard = () => {
       {!loading && dashboard && activeSection === 'comments' && (
         <section aria-label="My comments" className="card dashboard-section-card">
           <h2>My comments</h2>
-          <UserCommentList comments={myComments} />
+          <UserCommentList comments={myComments} onCommentUpdated={fetchDashboard} />
         </section>
       )}
 

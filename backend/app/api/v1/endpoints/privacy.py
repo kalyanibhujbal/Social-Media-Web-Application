@@ -138,6 +138,21 @@ async def export_user_data(request: Request, current_user: dict = Depends(get_cu
         comment_likes = [row for row in db_manager._collections.get("comment_likes", []) if row.get("user_id") == user_id]
         saved_posts = [row for row in db_manager._collections.get("saved_posts", []) if row.get("user_id") == user_id]
 
+    appeals = await _owned_rows("appeals", user_id)
+    safe_appeals = [
+        {
+            k: v for k, v in _without_database_id(row).items()
+            if k not in {
+                "resolved_by_id",
+                "idempotency_key",
+                "idempotency_fingerprint",
+                "resolve_idempotency_key",
+                "resolve_idempotency_fingerprint",
+            }
+        }
+        for row in appeals
+    ]
+
     await audit_logger.log_event(
         actor_id=user_id,
         actor_role=current_user["role"],
@@ -171,6 +186,7 @@ async def export_user_data(request: Request, current_user: dict = Depends(get_cu
         "post_likes": [_without_database_id(row) for row in post_likes],
         "comment_likes": [_without_database_id(row) for row in comment_likes],
         "saved_posts": [_without_database_id(row) for row in saved_posts],
+        "appeals": safe_appeals,
         "processing_summary": [
             "Account details are used for account access and profile display.",
             "Posts and comments are stored and processed for moderation and feed features.",
@@ -284,12 +300,16 @@ async def delete_user_account(
         await db_manager.db["post_likes"].delete_many({"user_id": user_id})
         await db_manager.db["comment_likes"].delete_many({"user_id": user_id})
         await db_manager.db["saved_posts"].delete_many({"user_id": user_id})
+        if content_ids:
+            await db_manager.db["appeals"].delete_many({"$or": [{"user_id": user_id}, {"content_id": {"$in": content_ids}}]})
+        else:
+            await db_manager.db["appeals"].delete_many({"user_id": user_id})
         await db_manager.db["audit_logs"].update_many(
             {"actor_id": user_id}, {"$set": {"actor_id": "deleted-user"}}
         )
     else:
         for collection in (
-            "users", "posts", "comments", "consent_records", "privacy_requests",
+            "users", "posts", "comments", "appeals", "consent_records", "privacy_requests",
             "connections", "follows", "notifications", "conversations", "messages",
             "post_likes", "comment_likes", "saved_posts",
         ):

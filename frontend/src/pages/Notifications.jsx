@@ -3,7 +3,7 @@ import { AuthContext } from '../context/AuthContext';
 import { api } from '../services/api';
 import { Avatar } from '../components/common/Avatar';
 import { PostCard } from '../components/posts/PostCard';
-import { AlertCircle, Bell, BookOpen, CalendarDays, Check, CheckCheck, Heart, LoaderCircle, MessageSquare, ShieldCheck, UserRoundPlus, UsersRound, X, Globe2 } from 'lucide-react';
+import { AlertCircle, Bell, BookOpen, CalendarDays, Check, CheckCheck, Heart, LoaderCircle, MessageSquare, ShieldAlert, ShieldCheck, UserRoundPlus, UsersRound, X, Globe2 } from 'lucide-react';
 
 const PAGE_SIZE = 30;
 const details = {
@@ -25,6 +25,8 @@ const details = {
   DISCOVERY_POST: ['has a new public post for you', Globe2],
   MESSAGE: ['sent you a message', MessageSquare],
   MODERATION_RESULT: ['your post was sent for moderation review', ShieldCheck],
+  APPEAL_ACCEPTED: ['your moderation appeal was accepted', ShieldCheck],
+  APPEAL_REJECTED: ['your moderation appeal was rejected', ShieldAlert],
 };
 
 const relativeTime = (value) => {
@@ -131,6 +133,8 @@ export const Notifications = ({ setActivePage, onOpenArticle }) => {
         })), 0);
       } else if (['CONNECTION_REQUEST', 'FOLLOW_REQUEST', 'CONNECTION_ACCEPTED', 'CONNECTION_REJECTED', 'FOLLOW_ACCEPTED', 'FOLLOW_REJECTED', 'FOLLOW'].includes(notification.kind)) {
         setActivePage('network');
+      } else if (notification.kind === 'APPEAL_ACCEPTED' || notification.kind === 'APPEAL_REJECTED' || notification.kind === 'MODERATION_RESULT') {
+        setActivePage('dashboard');
       } else if (notification.section && notification.section !== 'notifications') {
         setActivePage(notification.section);
       }
@@ -182,8 +186,9 @@ export const Notifications = ({ setActivePage, onOpenArticle }) => {
             <span className="notification-kind-icon"><Icon size={16} aria-hidden="true" /></span>
             <div className="notification-copy">
               <button type="button" className="notification-open-button" onClick={() => openNotification(notification)}>
-                <p><strong>{notification.actor_full_name || notification.actor_username || (notification.kind === 'MODERATION_RESULT' ? 'OpenVibe' : 'A member')}</strong> {label}.</p>
+                <p><strong>{notification.actor_full_name || notification.actor_username || (['MODERATION_RESULT', 'APPEAL_ACCEPTED', 'APPEAL_REJECTED'].includes(notification.kind) ? 'OpenVibe' : 'A member')}</strong> {label}.</p>
                 {['NETWORK_POST', 'NETWORK_ARTICLE', 'NETWORK_EVENT', 'DISCOVERY_POST'].includes(notification.kind) && notification.post_preview && <span className="notification-post-preview">{notification.post_preview}</span>}
+                {['APPEAL_ACCEPTED', 'APPEAL_REJECTED'].includes(notification.kind) && notification.decision_reason && <span className="notification-post-preview">Decision reason: {notification.decision_reason}</span>}
                 <time dateTime={notification.created_at} title={new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(notification.created_at))}>{relativeTime(notification.created_at)}</time>
               </button>
               {requestPending && <div className="notification-request-actions">

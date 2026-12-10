@@ -98,6 +98,29 @@ Frontend application runs at: `http://localhost:5173`.
 
 ---
 
+## 🤖 Safe Automatic Moderation & Reproduction
+
+OpenVibe evaluates English submissions locally on CPU using the cached `unitary/unbiased-toxic-roberta` multi-label toxicity classifier (`rev-36295dd8`, `MODEL_LOCAL_FILES_ONLY=true`) paired with language detection (`lang_detect.py`) and explicit confidence/consistency gates (`moderation_engine.py`).
+
+### Configuration (`backend/.env`)
+
+To reproduce the automatic moderation demonstration on another machine:
+
+1. Copy `backend/.env.example` to `backend/.env` and ensure a local cache of `unitary/unbiased-toxic-roberta` (`MODEL_REVISION=36295dd80b422dc49f40052021430dae76241adc`) is available.
+2. Verify the calibrated threshold configuration in `backend/.env`:
+   - `ENABLE_AUTO_MODERATION=true` (set to `false` at any time to immediately revert all submissions to manual human review)
+   - `CONFIDENCE_THRESHOLD_HIGH=0.80`, `CONFIDENCE_THRESHOLD_LOW=0.50`
+   - `AUTO_APPROVE_NORMAL_THRESHOLD=0.85` (English `Normal` auto-publication)
+   - `AUTO_BLOCK_OFFENSIVE_THRESHOLD=0.90` (high-confidence `Offensive` auto-block)
+   - `AUTO_BLOCK_HATE_THRESHOLD=0.80` (high-confidence `Hate Speech` auto-block)
+3. Re-run the reproducible evaluation benchmark from `backend/`:
+   ```bash
+   python ml_pipeline/train_eval.py ml_pipeline/eval_dataset.csv
+   ```
+   Low-confidence, medium-confidence, truncated, conflicting, fallback, and non-English / Hinglish / mixed-script submissions are always routed to `FLAGGED_FOR_REVIEW` for human review, and users can appeal automatically blocked posts or comments directly from their dashboard.
+
+---
+
 ## 🛡️ Administrator Setup
 
 The application does not create a demo administrator or demo moderation data. For a deliberate bootstrap, set unique `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_PASSWORD` values in the backend environment before the first startup. Browser logins use an HttpOnly session cookie; bearer tokens remain supported for API clients.

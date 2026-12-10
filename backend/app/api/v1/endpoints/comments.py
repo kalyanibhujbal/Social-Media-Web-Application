@@ -1,17 +1,19 @@
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
-from typing import List
+from fastapi import APIRouter, Depends, Header, HTTPException, status, Query, Request
+from typing import Annotated, List
 
 from app.schemas.comment import CommentCreate, CommentResponse
+from app.schemas.moderation import AppealRequest
 from app.schemas.post import AIPrediction
 from app.api.deps import get_current_user, get_optional_current_user
+from app.services.appeal_service import submit_content_appeal
 from app.services.sanitizer import InputSanitizer
 from app.services.preprocessing import TextPreprocessor
 from app.services.lang_detect import LanguageDetector
 from app.services.model_inference import inference_service
 from app.services.xai_engine import xai_engine
-from app.services.moderation_engine import moderation_engine
+from app.services.moderation_engine import PUBLIC_MODERATION_REDACTED_FIELDS, moderation_engine
 from app.services.audit_logger import audit_logger
 from app.core.database import db_manager
 from app.middleware.rate_limit import rate_limit_check
@@ -67,19 +69,37 @@ async def create_comment(
         if not parent_comment:
             raise HTTPException(status_code=404, detail="Approved parent comment not found.")
 
-    # Preprocess & Lang Detect
+    # Preprocess & Lang Detect (detect on pre-placeholder text before URL/mention/emoji injection)
     preproc = TextPreprocessor.process(sanitized_content)
-    lang = LanguageDetector.detect_language(preproc["model_text"])
+    lang = LanguageDetector.verify_chunks_language(
+        sanitized_content,
+        LanguageDetector.detect_language(sanitized_content),
+    )
 
     # Predict & Explain
-    prediction = inference_service.predict(preproc["model_text"])
-    xai_res = xai_engine.explain(
-        text=preproc["model_text"],
-        label=prediction["label"],
-        probabilities=prediction["probabilities"]
-    )
+    if not lang.get("is_supported", True):
+        prediction = inference_service.unsupported_language_result(lang)
+        xai_res = xai_engine.explain(
+            text="",
+            label=prediction["label"],
+            probabilities=prediction["probabilities"],
+            is_fallback=False,
+        )
+    else:
+        prediction = inference_service.predict(preproc["model_text"])
+        xai_res = xai_engine.explain(
+            text=preproc["model_text"],
+            label=prediction["label"],
+            probabilities=prediction["probabilities"],
+            is_fallback=prediction.get("is_fallback", False),
+        )
     mod_result = moderation_engine.process_moderation(prediction, lang_info=lang)
     mod_status = mod_result["final_status"]
+    decision_source = mod_result.get("decision_source") or (
+        "HUMAN_REQUIRED" if mod_status == "FLAGGED_FOR_REVIEW" else "AUTOMATIC"
+    )
+    rejection_reason = mod_result.get("rejection_reason")
+    automated_decision = mod_result.get("automated_decision")
 
     comment_id = str(uuid.uuid4())
     comment_doc = {
@@ -96,7 +116,11 @@ async def create_comment(
         "language_notice": lang.get("notice"),
         "moderation_recommendation": mod_result["recommendation"],
         "moderation_status": mod_status,
+        "decision_source": decision_source,
         "moderation_explanation": mod_result["user_explanation"],
+        "rejection_reason": rejection_reason,
+        "automated_decision": automated_decision,
+        "admin_reviewed": False,
         "ai_prediction": {
             "label": prediction["predicted_class"],
             "predicted_class": prediction["predicted_class"],
@@ -104,6 +128,13 @@ async def create_comment(
             "confidence_level": prediction["confidence_level"],
             "probabilities": prediction["probabilities"],
             "is_low_confidence": prediction["is_low_confidence"],
+            "confidence_available": prediction.get("confidence_available", True),
+            "is_fallback": prediction.get("is_fallback", False),
+            "prediction_source": prediction.get("prediction_source"),
+            "uncertainty_reason": prediction.get("uncertainty_reason"),
+            "scores_calibrated": prediction.get("scores_calibrated", False),
+            "score_disclaimer": prediction.get("score_disclaimer"),
+            "raw_toxicity_scores": prediction.get("raw_toxicity_scores"),
             "model_name": prediction["model_name"],
             "model_version": prediction["model_version"],
             "inference_timestamp": prediction["inference_timestamp"],
@@ -124,6 +155,8 @@ async def create_comment(
             "confidence": prediction["confidence"],
             "recommendation": mod_result["recommendation"],
             "action_taken": mod_status,
+            "decision_source": decision_source,
+            "automated_decision": automated_decision,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
     else:
@@ -137,6 +170,8 @@ async def create_comment(
             "confidence": prediction["confidence"],
             "recommendation": mod_result["recommendation"],
             "action_taken": mod_status,
+            "decision_source": decision_source,
+            "automated_decision": automated_decision,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 
@@ -145,7 +180,7 @@ async def create_comment(
         actor_role=current_user["role"],
         event_type="COMMENT_CREATED",
         resource_id=comment_id,
-        details=f"Comment created. Moderation outcome: {mod_status}."
+        details=f"Comment created. Moderation outcome: {mod_status} ({decision_source})."
     )
 
     if mod_status == "APPROVED":
@@ -192,6 +227,7 @@ async def list_comments_for_post(
         comments = sorted(comments, key=lambda x: x["created_at"])
 
     result = []
+    viewer_id = current_user.get("id") if current_user else None
     for comment in comments:
         if db_manager.use_mongo and db_manager.db is not None:
             query = {"comment_id": comment["id"]}
@@ -201,7 +237,10 @@ async def list_comments_for_post(
             likes = [like for like in db_manager._collections.get("comment_likes", []) if like.get("comment_id") == comment["id"]]
             like_count = len(likes)
             liked = bool(current_user and any(like.get("user_id") == current_user["id"] for like in likes))
-        result.append(CommentResponse(**{**comment, "like_count": like_count, "liked_by_me": liked}))
+        payload = {**comment, "like_count": like_count, "liked_by_me": liked}
+        if not viewer_id or comment.get("author_id") != viewer_id:
+            payload.update(PUBLIC_MODERATION_REDACTED_FIELDS)
+        result.append(CommentResponse(**payload))
     return result
 
 
@@ -308,6 +347,7 @@ async def delete_comment(comment_id: str, request: Request, current_user: dict =
             {"$set": {"parent_comment_id": comment.get("parent_comment_id")}},
         )
         await db_manager.db["comment_likes"].delete_many({"comment_id": comment_id})
+        await db_manager.db["appeals"].delete_many({"content_id": comment_id, "content_type": "comment"})
         await db_manager.db["moderation_logs"].delete_many({"content_id": comment_id})
     else:
         for reply in db_manager._collections["comments"]:
@@ -315,6 +355,31 @@ async def delete_comment(comment_id: str, request: Request, current_user: dict =
                 reply["parent_comment_id"] = comment.get("parent_comment_id")
         db_manager._collections["comments"] = [row for row in db_manager._collections["comments"] if row.get("id") != comment_id]
         db_manager._collections["comment_likes"] = [row for row in db_manager._collections["comment_likes"] if row.get("comment_id") != comment_id]
+        db_manager._collections["appeals"] = [
+            row for row in db_manager._collections.get("appeals", [])
+            if not (row.get("content_id") == comment_id and row.get("content_type") == "comment")
+        ]
         db_manager._collections["moderation_logs"] = [row for row in db_manager._collections["moderation_logs"] if row.get("content_id") != comment_id]
     await audit_logger.log_event(current_user["id"], current_user["role"], "COMMENT_DELETED", "A user deleted their own comment.")
     return {"status": "DELETED"}
+
+
+@router.post("/{comment_id}/appeal", response_model=CommentResponse)
+async def appeal_comment_moderation_decision(
+    comment_id: str,
+    appeal: AppealRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+):
+    """Allow the comment author to appeal a blocked comment."""
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limit_check(client_ip, max_requests=10, window_seconds=60)
+    updated_comment = await submit_content_appeal(
+        "comment",
+        comment_id,
+        current_user,
+        appeal.reason,
+        raw_idempotency_key=idempotency_key,
+    )
+    return CommentResponse(**updated_comment)

@@ -10,3 +10,4 @@ transformers
 torch
 scikit-learn
 emoji
+py3langid==0.4.0

@@ -57,6 +57,9 @@ class NotificationResponse(BaseModel):
     resource_id: Optional[str] = None
     resource_status: Optional[str] = None
     post_preview: Optional[str] = None
+    appeal_id: Optional[str] = None
+    appeal_status: Optional[str] = None
+    decision_reason: Optional[str] = None
     is_read: bool = False
     created_at: str
 
